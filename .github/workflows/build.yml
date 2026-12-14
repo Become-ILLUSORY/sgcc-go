@@ -3,6 +3,9 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
 permissions:
   contents: read
   packages: write
@@ -14,6 +17,8 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
+          cache: true
+          cache-dependency-path: go.sum
       - run: go vet ./... && go test ./...
       - name: Build arm64 + amd64
         run: |
@@ -40,3 +45,5 @@ jobs:
           platforms: linux/arm64,linux/amd64
           push: true
           tags: ghcr.io/become-illusory/sgcc-go:latest
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
