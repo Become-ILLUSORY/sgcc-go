@@ -291,18 +291,21 @@ func (c *Client) SendSMSCode(phone string) (string, error) {
 }
 
 // LoginSMS: c20/f06. Returns (needCaptcha, captchaKind, error).
-// pidCode is the WeChat jsCode in the mini program; outside WeChat we
-// send empty — unverified until the user's first real login test.
+// pidCode is the WeChat jsCode in the mini program. Verified by probing
+// the live gateway with fake credentials (2026-12-14): empty pidCode ->
+// 0300 参数异常; any non-empty pidCode passes parameter validation and
+// reaches ticket/code verification (4003 with a fake ticket). So we send
+// a persistent random pidCode.
 func (c *Client) LoginSMS(phone, code, codeKey string, risk *RiskObj) (bool, string, error) {
 	body := map[string]any{
 		"client_id": appClientID,
 		"associd":   c.assocID(),
 		"uscInfo":   map[string]any{"member": appChannelCode, "tenant": "state_grid"},
 		"quInfo": map[string]any{
-			"code": code, "codeKey": codeKey, "pidCode": "",
+			"code": code, "codeKey": codeKey, "pidCode": c.assocID(),
 			"appCode": appChannelCode, "mobile": phone,
 			"accountType": appAccountType, "token": "", "proNo": "00000",
-			"addressProvince": "", "addressRegion": "", "addressCity": "",
+			"addressProvince": "410000", "addressRegion": "", "addressCity": "",
 		},
 		"complexSliderRet": "", "complexSliderType": "", "ticket": "",
 	}
