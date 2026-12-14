@@ -1,0 +1,148 @@
+package main
+
+import (
+	"encoding/hex"
+	"strings"
+	"testing"
+)
+
+func TestSM3KnownVector(t *testing.T) {
+	// SM3("abc") standard test vector.
+	want := "66c7f0f462eeedd9d1f2d46bdc10e4e24167c4875cf2f7a2297da02b8f4ba8e0"
+	if got := signData("abc"); got != want {
+		t.Fatalf("SM3(abc)=%s want %s", got, want)
+	}
+}
+
+func TestSM4RoundTrip(t *testing.T) {
+	rsi := randomKey(34)
+	plain := []byte(`{"quInfo":{"account":"13800000000"},"uscInfo":{"tenant":"state_grid"}}`)
+	ct, err := sm4ECBEncrypt(rsi, plain)
+	if err != nil {
+		t.Fatal(err)
+	}
+	back, err := sm4ECBDecrypt(rsi, ct)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(back) != string(plain) {
+		t.Fatalf("round trip mismatch: %s", back)
+	}
+	// Key is first 16 bytes of RSI: same prefix => same ciphertext.
+	ct2, _ := sm4ECBEncrypt(rsi[:16]+"AAAAAAAAAAAAAAAAAA", plain)
+	if ct != ct2 {
+		t.Fatal("SM4 key should be first 16 bytes of RSI")
+	}
+}
+
+func TestEnvelopeStructure(t *testing.T) {
+	rsi := randomKey(34)
+	env, err := buildEnvelope(rsi, []byte(`{"a":1}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(env.SKey) != 262 {
+		t.Fatalf("skey len=%d want 262 (04+C1C3C2 of 34-char RSI)", len(env.SKey))
+	}
+	if !strings.HasPrefix(env.SKey, "04") {
+		t.Fatal("skey must start with 04")
+	}
+	if _, err := hex.DecodeString(env.SKey); err != nil {
+		t.Fatal("skey not hex")
+	}
+	if len(env.Sign) != 64 {
+		t.Fatalf("sign len=%d want 64", len(env.Sign))
+	}
+	want := signData(env.SKey + env.Data + itoa(env.Timestamp))
+	if env.Sign != want {
+		t.Fatal("sign != SM3(skey+data+timestamp)")
+	}
+	dec, err := sm4ECBDecrypt(rsi, env.Data)
+	if err != nil || string(dec) != `{"a":1}` {
+		t.Fatalf("data decrypt: %s %v", dec, err)
+	}
+}
+
+func itoa(v int64) string {
+	if v == 0 {
+		return "0"
+	}
+	neg := v < 0
+	if neg {
+		v = -v
+	}
+	var b []byte
+	for v > 0 {
+		b = append([]byte{byte('0' + v%10)}, b...)
+		v /= 10
+	}
+	if neg {
+		b = append([]byte{'-'}, b...)
+	}
+	return string(b)
+}
+
+func TestConfigEncryptionRoundTrip(t *testing.T) {
+	dir := t.TempDir()
+	s, err := openConfig(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.update(func(c *Config) {
+		c.SetupDone = true
+		c.QQEmail = "a@qq.com"
+		c.AOPToken = "secret-token-value"
+	}); err != nil {
+		t.Fatal(err)
+	}
+	s2, err := openConfig(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s2.get().AOPToken != "secret-token-value" {
+		t.Fatal("config round trip failed")
+	}
+}
+
+func TestStoreAndMailRender(t *testing.T) {
+	dir := t.TempDir()
+	st, err := openStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := Household{ConsNo: "001", ConsNoDst: "001", ConsName: "测试户", ProNo: "16101"}
+	if err := st.upsertHouseholds([]Household{h}, "2026-12-14 06:25:00"); err != nil {
+		t.Fatal(err)
+	}
+	_ = st.upsertSnapshot(Snapshot{ConsNo: "001", Date: "2026-12-14", Balance: 8.5, ConsType: "1"})
+	_ = st.upsertMonthly(Monthly{ConsNo: "001", YM: "202612", Fee: 50, Pq: 100})
+	_ = st.upsertPayments([]Payment{{ConsNo: "001", PayDate: "2026-12-01", Amount: 100, Channel: "微信"}})
+	cfg, _ := openConfig(dir)
+	syncer := &Syncer{cfg: cfg, store: st}
+	sums, err := syncer.summaries()
+	if err != nil || len(sums) != 1 {
+		t.Fatalf("summaries: %v %d", err, len(sums))
+	}
+	if !sums[0].LowBalance {
+		t.Fatal("balance 8.5 < 20 should flag low")
+	}
+	subject, body := renderDailyMail(sums, nil)
+	if !strings.Contains(subject, "提醒") || !strings.Contains(body, "余额偏低") {
+		t.Fatalf("mail render missing alert: %s", subject)
+	}
+	list, total, err := st.paymentsPage("001", 1, 20)
+	if err != nil || total != 1 || len(list) != 1 {
+		t.Fatalf("payments page: %v %d", err, total)
+	}
+}
+
+func TestParseDailyTOU(t *testing.T) {
+	resp := map[string]any{"thirtyEleList": []any{
+		map[string]any{"day": "2026-12-13", "dayElePq": "6.75", "thisVPq": 1.2,
+			"thisNPq": 2.0, "thisPPq": 3.55, "thisTPq": 0.0},
+	}}
+	rows := parseDailyTOUResponse("001", resp)
+	if len(rows) != 1 || rows[0].Total != 6.75 || rows[0].Valley != 1.2 || rows[0].Peak != 3.55 {
+		t.Fatalf("parse daily TOU: %+v", rows)
+	}
+}

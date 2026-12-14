@@ -1,0 +1,13 @@
+services:
+  sgcc-go:
+    build: .
+    container_name: sgcc-go
+    restart: unless-stopped
+    ports:
+      - "8080:8080"
+    volumes:
+      - ./data:/data
+    environment:
+      TZ: Asia/Shanghai
+      # 可选：设置后配置加密密钥由该口令派生（改口令会导致旧配置无法解密）
+      # SGCC_PASSPHRASE: "change-me"

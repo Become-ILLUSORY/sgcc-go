@@ -1,0 +1,240 @@
+package main
+
+import (
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"net/http"
+	"strconv"
+	"sync"
+)
+
+type Server struct {
+	cfg    *configStore
+	store  *Store
+	syncer *Syncer
+	client *Client
+
+	mu       sync.Mutex
+	sessions map[string]bool
+	smsKeys  map[string]string // phone -> codeKey
+}
+
+func newServer(cfg *configStore, store *Store, syncer *Syncer, client *Client) *Server {
+	return &Server{cfg: cfg, store: store, syncer: syncer, client: client,
+		sessions: map[string]bool{}, smsKeys: map[string]string{}}
+}
+
+func (s *Server) routes() http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/" {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = w.Write([]byte(indexHTML))
+	})
+	mux.HandleFunc("/api/state", s.auth(s.handleState))
+	mux.HandleFunc("/api/setup", s.handleSetup)
+	mux.HandleFunc("/api/access", s.handleAccess)
+	mux.HandleFunc("/api/sms", s.auth(s.handleSMS))
+	mux.HandleFunc("/api/login", s.auth(s.handleLogin))
+	mux.HandleFunc("/api/sync", s.auth(s.handleSync))
+	mux.HandleFunc("/api/payments", s.auth(s.handlePayments))
+	mux.HandleFunc("/api/mail-test", s.auth(s.handleMailTest))
+	return mux
+}
+
+func (s *Server) auth(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		cfg := s.cfg.get()
+		if !cfg.SetupDone {
+			writeJSON(w, 200, map[string]any{"setup": false})
+			return
+		}
+		cookie, err := r.Cookie("sgcc_session")
+		s.mu.Lock()
+		ok := err == nil && s.sessions[cookie.Value]
+		s.mu.Unlock()
+		if !ok {
+			writeJSON(w, 401, map[string]any{"error": "unauthorized"})
+			return
+		}
+		next(w, r)
+	}
+}
+
+func writeJSON(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(v)
+}
+
+func readJSON(r *http.Request, v any) error {
+	defer r.Body.Close()
+	return json.NewDecoder(r.Body).Decode(v)
+}
+
+func (s *Server) newSession(w http.ResponseWriter) {
+	b := make([]byte, 24)
+	_, _ = rand.Read(b)
+	token := hex.EncodeToString(b)
+	s.mu.Lock()
+	s.sessions[token] = true
+	s.mu.Unlock()
+	http.SetCookie(w, &http.Cookie{
+		Name: "sgcc_session", Value: token, Path: "/",
+		HttpOnly: true, SameSite: http.SameSiteLaxMode, MaxAge: 30 * 24 * 3600,
+	})
+}
+
+func (s *Server) handleSetup(w http.ResponseWriter, r *http.Request) {
+	if s.cfg.get().SetupDone {
+		writeJSON(w, 400, map[string]any{"error": "已完成初始化"})
+		return
+	}
+	var in struct {
+		Password   string  `json:"password"`
+		QQEmail    string  `json:"qqEmail"`
+		QQAuthCode string  `json:"qqAuthCode"`
+		MailTo     string  `json:"mailTo"`
+		LowBalance float64 `json:"lowBalance"`
+	}
+	if err := readJSON(r, &in); err != nil || len(in.Password) < 6 {
+		writeJSON(w, 400, map[string]any{"error": "访问密码至少 6 位"})
+		return
+	}
+	if in.LowBalance <= 0 {
+		in.LowBalance = 20
+	}
+	err := s.cfg.update(func(c *Config) {
+		c.SetupDone = true
+		c.AccessPassHash = hashAccessPassword(in.Password)
+		c.QQEmail = in.QQEmail
+		c.QQAuthCode = in.QQAuthCode
+		c.MailTo = in.MailTo
+		c.LowBalanceYuan = in.LowBalance
+	})
+	if err != nil {
+		writeJSON(w, 500, map[string]any{"error": err.Error()})
+		return
+	}
+	s.newSession(w)
+	writeJSON(w, 200, map[string]any{"ok": true})
+}
+
+func (s *Server) handleAccess(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Password string `json:"password"`
+	}
+	_ = readJSON(r, &in)
+	cfg := s.cfg.get()
+	if !cfg.SetupDone {
+		writeJSON(w, 200, map[string]any{"setup": false})
+		return
+	}
+	if !checkAccessPassword(in.Password, cfg.AccessPassHash) {
+		writeJSON(w, 401, map[string]any{"error": "密码错误"})
+		return
+	}
+	s.newSession(w)
+	writeJSON(w, 200, map[string]any{"ok": true})
+}
+
+func (s *Server) handleState(w http.ResponseWriter, r *http.Request) {
+	cfg := s.cfg.get()
+	sums, err := s.syncer.summaries()
+	if err != nil {
+		writeJSON(w, 500, map[string]any{"error": err.Error()})
+		return
+	}
+	writeJSON(w, 200, map[string]any{
+		"setup": true, "loggedIn": cfg.AOPToken != "",
+		"phone": maskPhone(cfg.Phone), "households": sums,
+	})
+}
+
+func maskPhone(p string) string {
+	if len(p) == 11 {
+		return p[:3] + "****" + p[7:]
+	}
+	return p
+}
+
+func (s *Server) handleSMS(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Phone string `json:"phone"`
+	}
+	_ = readJSON(r, &in)
+	if len(in.Phone) != 11 {
+		writeJSON(w, 400, map[string]any{"error": "请输入 11 位手机号"})
+		return
+	}
+	codeKey, err := s.client.SendSMSCode(in.Phone)
+	if err != nil {
+		writeJSON(w, 502, map[string]any{"error": err.Error()})
+		return
+	}
+	s.mu.Lock()
+	s.smsKeys[in.Phone] = codeKey
+	s.mu.Unlock()
+	writeJSON(w, 200, map[string]any{"ok": true})
+}
+
+func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Phone string   `json:"phone"`
+		Code  string   `json:"code"`
+		Risk  *RiskObj `json:"risk"`
+	}
+	_ = readJSON(r, &in)
+	s.mu.Lock()
+	codeKey := s.smsKeys[in.Phone]
+	s.mu.Unlock()
+	needCaptcha, kind, err := s.client.LoginSMS(in.Phone, in.Code, codeKey, in.Risk)
+	if err != nil {
+		writeJSON(w, 502, map[string]any{"error": err.Error()})
+		return
+	}
+	if needCaptcha {
+		writeJSON(w, 200, map[string]any{"needCaptcha": true, "kind": kind,
+			"aid": map[string]string{"blockPuzzle": captchaSliderAID, "clickImg": captchaImageAID}[kind]})
+		return
+	}
+	// First sync right after login.
+	go func() { _ = s.syncer.SyncAll() }()
+	writeJSON(w, 200, map[string]any{"ok": true})
+}
+
+func (s *Server) handleSync(w http.ResponseWriter, r *http.Request) {
+	if err := s.syncer.SyncAll(); err != nil {
+		writeJSON(w, 502, map[string]any{"error": err.Error()})
+		return
+	}
+	writeJSON(w, 200, map[string]any{"ok": true})
+}
+
+func (s *Server) handlePayments(w http.ResponseWriter, r *http.Request) {
+	consNo := r.URL.Query().Get("consNo")
+	page, _ := strconv.Atoi(r.URL.Query().Get("page"))
+	if page < 1 {
+		page = 1
+	}
+	list, total, err := s.store.paymentsPage(consNo, page, 20)
+	if err != nil {
+		writeJSON(w, 500, map[string]any{"error": err.Error()})
+		return
+	}
+	writeJSON(w, 200, map[string]any{"list": list, "total": total, "page": page})
+}
+
+func (s *Server) handleMailTest(w http.ResponseWriter, r *http.Request) {
+	sums, _ := s.syncer.summaries()
+	subject, body := renderDailyMail(sums, nil)
+	if err := sendQQMail(s.cfg.get(), ""+subject, body); err != nil {
+		writeJSON(w, 502, map[string]any{"error": err.Error()})
+		return
+	}
+	writeJSON(w, 200, map[string]any{"ok": true})
+}
