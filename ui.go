@@ -116,14 +116,14 @@ function render(){tab==='monitor'?renderMonitor():renderPayments()}
 function householdSelect(){return ` + "`" + `<select onchange="currentCons=this.value;payPage=1;render()" style="max-width:420px">
  ${(state.households||[]).map(h=>` + "`" + `<option value="${h.Household.cons_no}" ${h.Household.cons_no===currentCons?'selected':''}>
  ${h.Household.cons_name||'户号'} · ${h.Household.cons_no_dst||h.Household.cons_no}</option>` + "`" + `).join('')}</select>` + "`" + `}
-function renderMonitor(){const s=cur();if(!s){$('#view').innerHTML='<div class="card">暂无户号数据，点击立即同步。</div>'+syncBtn();return}
+function renderMonitor(){const s=cur();if(!s){$('#view').innerHTML='<div class="card">暂无户号数据，点击立即同步。</div>'+syncBtn()+'<div class="card"><button class="btn ghost" onclick="doLogout()">退出登录</button></div>';return}
  const sn=s.Snapshot||{};const payable=sn.payable>0;
  const lastMonth=(s.Monthly||[]).length>1?s.Monthly[s.Monthly.length-2]:null;
  $('#view').innerHTML=` + "`" + `
  <div class="card"><div class="row" style="justify-content:space-between">
  <div><h3 style="margin:0">户号概览</h3><p class="note">${state.phone||''} · 更新于 ${sn.updated_at||'--'}</p></div>
  <div class="row">${householdSelect()}<button class="btn" onclick="doSync(this)">立即同步</button>
- <button class="btn ghost" onclick="mailTest(this)">测试邮件</button></div></div>
+ <button class="btn ghost" onclick="mailTest(this)">测试邮件</button><button class="btn ghost" onclick="doLogout()">退出登录</button></div></div>
  <div class="grid">
  ${stat(payable?'应交金额':'余额','¥'+fmt(payable?sn.payable:sn.balance),'',s.LowBalance?'red':'teal')}
  ${stat('昨日用电',s.YesterdayPq==null?'--':fmt(s.YesterdayPq),'度')}
@@ -150,6 +150,8 @@ async function doSync(b){b.disabled=true;b.textContent='同步中…';
  catch(e){showErr(e.message);b.disabled=false;b.textContent='立即同步'}}
 async function saveMailTo(b){b.disabled=true;try{const d=await post('/api/settings',{mailTo:$('#mailTo').value});
  state.mailTo=$('#mailTo').value;alert('已保存，收件人 '+(d.recipients||[]).length+' 个')}catch(e){showErr(e.message)}b.disabled=false}
+async function doLogout(){if(!confirm('退出当前国网账号？本地历史数据和邮件设置会保留。'))return;
+ try{await post('/api/logout');state=null;boot()}catch(e){showErr(e.message)}}
 async function mailTest(b){b.disabled=true;try{await post('/api/mail-test');alert('测试邮件已发送')}catch(e){showErr(e.message)}b.disabled=false}
 function monthlyChart(list){if(!list.length)return '<p class="note">暂无月数据，同步后自动回填近12个月。</p>';
  const W=960,H=280,P=44,maxP=Math.max(...list.map(m=>m.pq),1),maxF=Math.max(...list.map(m=>m.fee),1);

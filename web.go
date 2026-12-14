@@ -46,6 +46,7 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("/api/mail-test", s.auth(s.handleMailTest))
 	mux.HandleFunc("/api/settings", s.auth(s.handleSettings))
 	mux.HandleFunc("/api/import-token", s.auth(s.handleImportToken))
+	mux.HandleFunc("/api/logout", s.auth(s.handleLogout))
 	return mux
 }
 
@@ -255,4 +256,24 @@ func (s *Server) handleSettings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, 200, map[string]any{"ok": true, "recipients": parseRecipients(in.MailTo)})
+}
+
+// handleLogout clears the hosted SGCC session so the user can log in
+// again (e.g. token expired or switching account). Local history and
+// mail settings are kept.
+func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
+	err := s.cfg.update(func(c *Config) {
+		c.Phone = ""
+		c.AOPToken = ""
+		c.AccessToken = ""
+		c.RefreshToken = ""
+		c.AccessExpiry = 0
+		c.UserID = ""
+		c.OpenID = ""
+	})
+	if err != nil {
+		writeJSON(w, 500, map[string]any{"error": err.Error()})
+		return
+	}
+	writeJSON(w, 200, map[string]any{"ok": true})
 }
