@@ -6,9 +6,16 @@
 
 ## 快速开始（Docker）
 
+镜像由 GitHub Actions 构建并推送到 GHCR（arm64/amd64 多架构），
+仓库自带 `docker-compose.yml` 直接拉取：
+
 ```bash
-docker compose up -d --build
+docker compose up -d
 ```
+
+更新版本：`docker compose pull && docker compose up -d`。
+本地构建：把 compose 里的 `image:` 换成 `build: .` 后
+`docker compose up -d --build`。
 
 浏览器打开 `http://<小主机IP>:8080`：
 
