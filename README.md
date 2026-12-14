@@ -47,8 +47,8 @@ docker compose up -d
   （dayElePq/thisVPq/thisNPq/thisPPq/thisTPq）实现并有单元测试，
   但接口尚未用真实登录验证。验证前日图表只展示已积累数据，
   余额/月电量/交费记录不受影响。
-- 登录请求中的 `pidCode` 在小程序里是微信 jsCode，本机环境无此值，
-  目前传空；是否被服务端接受需首次真实登录确认。
+- 原生 token 与小程序数据通道的互通性、真号发码是否触发滑块，
+  需首次真实登录确认；失败时页面会给出中文提示，日报也会告警。
 
 ## 本地运行（不用 Docker）
 
@@ -58,7 +58,8 @@ SGCC_DATA_DIR=./data ./sgcc-go   # http://localhost:8080
 ```
 
 环境变量：`SGCC_ADDR`（默认 `:8080`）、`SGCC_DATA_DIR`（默认 `./data`）、
-`SGCC_PASSPHRASE`（可选，配置加密口令）。
+`SGCC_PASSPHRASE`（可选，配置加密口令；设置后不要更改，改了旧配置无法解密，恢复原口令或删除 `data/config.enc` 重新设置）。
+更新镜像重启后需重新输入一次访问密码（会话保存在内存）。
 
 ## 安全
 

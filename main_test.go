@@ -1,7 +1,9 @@
 package main
 
 import (
+	"database/sql"
 	"encoding/hex"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -209,5 +211,49 @@ func TestNativeEnvelopeRoundTrip(t *testing.T) {
 	}})
 	if rc != "2022" || msg == "" || biz != nil {
 		t.Fatalf("rc=%s msg=%s biz=%v", rc, msg, biz)
+	}
+}
+
+func TestHumanErrorAndSanitize(t *testing.T) {
+	if got := humanError(ErrLoginExpired); got == "" || got == ErrLoginExpired.Error() {
+		t.Fatalf("humanError expired = %q", got)
+	}
+	leak := "Post https://example.com/authorize?rsi=abcdef0123456789abcdef0123456789: timeout 13800000000"
+	out := sanitizeForLog(leak)
+	if strings.Contains(out, "rsi=") || strings.Contains(out, "13800000000") {
+		t.Fatalf("sanitize leaked: %q", out)
+	}
+}
+
+func TestValidPhoneEmail(t *testing.T) {
+	if validPhone("1380000000a") || validPhone("23800000000") || !validPhone("13800000000") {
+		t.Fatal("validPhone wrong")
+	}
+	if validEmail("a@") || validEmail("@qq.com") || validEmail("a@qq.com\r\nBcc: x@y.com") || !validEmail("a@qq.com") {
+		t.Fatal("validEmail wrong")
+	}
+}
+
+func TestStoreMigrationOldSchema(t *testing.T) {
+	dir := t.TempDir()
+	db, err := sql.Open("sqlite", filepath.Join(dir, "sgcc.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`CREATE TABLE households(cons_no TEXT PRIMARY KEY);
+		CREATE TABLE payments(cons_no TEXT, pay_date TEXT, amount REAL, PRIMARY KEY(cons_no,pay_date,amount))`); err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+	st, err := openStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.replaceHouseholds([]Household{{ConsNo: "1", ConsNoDst: "2"}}, "2026-01-01 00:00:00"); err != nil {
+		t.Fatal(err)
+	}
+	list, err := st.households()
+	if err != nil || len(list) != 1 {
+		t.Fatalf("households=%v err=%v", list, err)
 	}
 }

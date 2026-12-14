@@ -76,8 +76,13 @@ func machineSecret(dir string) ([]byte, error) {
 		return []byte(v), nil
 	}
 	p := filepath.Join(dir, ".machine-secret")
-	if b, err := os.ReadFile(p); err == nil && len(b) >= 32 {
-		return b, nil
+	if b, err := os.ReadFile(p); err == nil {
+		if len(b) >= 32 {
+			return b, nil
+		}
+		return nil, errors.New("本地密钥文件损坏，请恢复备份或删除 data 目录重新设置")
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return nil, err
 	}
 	b := make([]byte, 48)
 	if _, err := rand.Read(b); err != nil {
@@ -122,7 +127,7 @@ func openConfig(dir string) (*configStore, error) {
 	s.key = pbkdf2SHA256(secret, salt, 600_000, 32)
 	plain, err := aesGCMDecrypt(s.key, ct)
 	if err != nil {
-		return nil, errors.New("config decrypt failed (wrong SGCC_PASSPHRASE?)")
+		return nil, errors.New("配置解密失败：若改过 SGCC_PASSPHRASE 请恢复原口令；否则删除 data/config.enc 重新设置（历史数据保留）")
 	}
 	if err := json.Unmarshal(plain, &s.cfg); err != nil {
 		return nil, err
@@ -168,9 +173,29 @@ func (s *configStore) get() Config {
 }
 
 func (s *configStore) update(fn func(*Config)) error {
+	return s.updateIf(func(c *Config) bool { fn(c); return true })
+}
+
+// updateIf applies fn under lock; fn returning false aborts without
+// persisting (used for setup race and token generation guards).
+func (s *configStore) updateIf(fn func(*Config) bool) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	fn(&s.cfg)
+	old := s.cfg
+	if !fn(&s.cfg) {
+		s.cfg = old
+		return errUpdateAborted
+	}
+	if err := s.persistLocked(); err != nil {
+		s.cfg = old
+		return err
+	}
+	return nil
+}
+
+var errUpdateAborted = errors.New("update aborted")
+
+func (s *configStore) persistLocked() error {
 	plain, err := json.Marshal(s.cfg)
 	if err != nil {
 		return err
@@ -191,6 +216,26 @@ func (s *configStore) update(fn func(*Config)) error {
 		return err
 	}
 	return os.Rename(tmp, s.path)
+}
+
+// assocID returns the persistent AOP_RSI32, creating it atomically.
+func (s *configStore) assocID(gen func() string) string {
+	if id := s.get().AssocID; id != "" {
+		return id
+	}
+	id := gen()
+	_ = s.updateIf(func(c *Config) bool {
+		if c.AssocID != "" {
+			id = c.AssocID
+			return false
+		}
+		c.AssocID = id
+		return true
+	})
+	if cur := s.get().AssocID; cur != "" {
+		return cur
+	}
+	return id
 }
 
 func hashAccessPassword(pw string) string {

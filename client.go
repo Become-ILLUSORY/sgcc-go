@@ -33,13 +33,7 @@ func newClient(cfg *configStore) *Client {
 }
 
 func (c *Client) assocID() string {
-	cfg := c.cfg.get()
-	if cfg.AssocID != "" {
-		return cfg.AssocID
-	}
-	id := randomKey(32)
-	_ = c.cfg.update(func(c *Config) { c.AssocID = id })
-	return id
+	return c.cfg.assocID(func() string { return randomKey(32) })
 }
 
 func (c *Client) headers(inner bool) http.Header {
@@ -87,7 +81,7 @@ func (c *Client) postEnvelope(path string, body map[string]any, inner bool) (map
 	req.Header = c.headers(inner)
 	resp, err := c.http.Do(req)
 	if err != nil {
-		return nil, err
+		return nil, stripURLError(err)
 	}
 	defer resp.Body.Close()
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
@@ -95,24 +89,20 @@ func (c *Client) postEnvelope(path string, body map[string]any, inner bool) (map
 		return nil, err
 	}
 	if resp.StatusCode != 200 {
-		snippet := strings.TrimSpace(string(raw))
-		if len(snippet) > 200 {
-			snippet = snippet[:200]
-		}
-		return nil, fmt.Errorf("%s: HTTP %d %s", path, resp.StatusCode, snippet)
+		return nil, fmt.Errorf("国网服务暂时不可用（HTTP %d），请稍后再试", resp.StatusCode)
 	}
 	var outer map[string]any
 	if err := json.Unmarshal(raw, &outer); err != nil {
-		return nil, fmt.Errorf("%s: bad JSON response", path)
+		return nil, fmt.Errorf("国网服务返回异常，请稍后再试")
 	}
 	if enc, ok := outer["encryptData"].(string); ok && enc != "" {
 		dec, err := sm4ECBDecrypt(c.rsi, enc)
 		if err != nil {
-			return nil, fmt.Errorf("%s: decrypt response: %w", path, err)
+			return nil, fmt.Errorf("国网服务返回异常，请稍后再试")
 		}
 		var out map[string]any
 		if err := json.Unmarshal(dec, &out); err != nil {
-			return nil, fmt.Errorf("%s: decrypted response not JSON", path)
+			return nil, fmt.Errorf("国网服务返回异常，请稍后再试")
 		}
 		return out, nil
 	}
@@ -146,7 +136,7 @@ func (c *Client) api(path string, body map[string]any) (map[string]any, error) {
 func (c *Client) refreshAccessToken() error {
 	cfg := c.cfg.get()
 	if cfg.AOPToken == "" {
-		return fmt.Errorf("not logged in")
+		return fmt.Errorf("还没有登录国网账号，请先登录")
 	}
 	now := time.Now().UnixMilli()
 	// authorize (GET, form-style query; response encryptData keyed by AOP token)
@@ -164,16 +154,16 @@ func (c *Client) refreshAccessToken() error {
 	req.Header = h
 	resp, err := c.http.Do(req)
 	if err != nil {
-		return err
+		return stripURLError(err)
 	}
 	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	resp.Body.Close()
 	if resp.StatusCode != 200 {
-		return fmt.Errorf("authorize: HTTP %d", resp.StatusCode)
+		return fmt.Errorf("登录已过期，请重新登录")
 	}
 	var outer map[string]any
 	if err := json.Unmarshal(raw, &outer); err != nil {
-		return fmt.Errorf("authorize: bad response")
+		return fmt.Errorf("登录已过期，请重新登录")
 	}
 	// ph_reqsData first decrypts encryptData with the RSI session key
 	// when present; the result is the {code,data} envelope below.
@@ -192,10 +182,10 @@ func (c *Client) refreshAccessToken() error {
 		if err != nil {
 			// Some deployments return plain JSON in data.
 			if jerr := json.Unmarshal([]byte(enc), &auth); jerr != nil {
-				return fmt.Errorf("authorize: decrypt failed")
+				return fmt.Errorf("登录已过期，请重新登录")
 			}
 		} else if err := json.Unmarshal(dec, &auth); err != nil {
-			return fmt.Errorf("authorize: decrypted not JSON")
+			return fmt.Errorf("登录已过期，请重新登录")
 		}
 	} else {
 		auth = outer
@@ -211,9 +201,7 @@ func (c *Client) refreshAccessToken() error {
 		}
 	}
 	if code == "" {
-		return fmt.Errorf("authorize: no code in response (code=%v message=%v; login may have expired)",
-			firstNonEmpty(str(auth["code"]), str(outer["code"])),
-			firstNonEmpty(str(auth["message"]), str(outer["message"])))
+		return ErrLoginExpired
 	}
 	form := url.Values{}
 	form.Set("client_id", appClientID)
@@ -232,32 +220,41 @@ func (c *Client) refreshAccessToken() error {
 	req2.Header = h.Clone()
 	resp2, err := c.http.Do(req2)
 	if err != nil {
-		return err
+		return stripURLError(err)
 	}
 	raw2, _ := io.ReadAll(io.LimitReader(resp2.Body, 1<<20))
 	resp2.Body.Close()
 	var tok map[string]any
 	if err := json.Unmarshal(raw2, &tok); err != nil {
-		return fmt.Errorf("getMiniPGToken: bad response")
+		return ErrLoginExpired
 	}
 	data, _ := tok["data"].(map[string]any)
 	access, _ := data["access_token"].(string)
 	if access == "" {
-		return fmt.Errorf("getMiniPGToken: no access_token (HTTP %d code=%v message=%v)",
-			resp2.StatusCode, tok["code"], tok["message"])
+		return ErrLoginExpired
 	}
 	refresh, _ := data["refresh_token"].(string)
 	expires := int64(7200)
 	if v, ok := data["expiresIn"].(float64); ok && v > 0 {
 		expires = int64(v)
 	}
-	return c.cfg.update(func(c *Config) {
+	// Generation guard: do not resurrect credentials after logout or
+	// account switch happened while the network call was in flight.
+	err = c.cfg.updateIf(func(c *Config) bool {
+		if c.AOPToken != cfg.AOPToken {
+			return false
+		}
 		c.AccessToken = access
 		if refresh != "" {
 			c.RefreshToken = refresh
 		}
 		c.AccessExpiry = time.Now().Unix() + expires - 120
+		return true
 	})
+	if err == errUpdateAborted {
+		return ErrLoginExpired
+	}
+	return err
 }
 
 // oauthHeaders mirrors ph_getAccessToken's headers. Note the state
@@ -292,93 +289,6 @@ func (c *Client) ensureAccessToken() error {
 	return c.refreshAccessToken()
 }
 
-// --- Login ---
-
-type RiskObj struct {
-	ComplexSliderRet  any    `json:"complexSliderRet"`
-	ComplexSliderType string `json:"complexSliderType"`
-	Ticket            string `json:"ticket"`
-}
-
-// SendSMSCode: arg/020340086, returns codeKey.
-func (c *Client) SendSMSCode(phone string) (string, error) {
-	resp, err := c.innerAPI("/osg-open-uc0001/member/arg/020340086", map[string]any{
-		"uscInfo": map[string]any{"member": appChannelCode, "tenant": "state_grid"},
-		"quInfo": map[string]any{
-			"account": phone, "accountType": appAccountType,
-			"businessType": "thirdbind", "sendType": "0",
-		},
-	})
-	if err != nil {
-		return "", err
-	}
-	if rc := resultCode(resp); rc != "0000" {
-		return "", fmt.Errorf("send SMS failed: %s %s", rc, resultMessage(resp))
-	}
-	biz, _ := resp["bizrt"].(map[string]any)
-	codeKey, _ := biz["codeKey"].(string)
-	return codeKey, nil
-}
-
-// LoginSMS: c20/f06. Returns (needCaptcha, captchaKind, error).
-// pidCode is the WeChat jsCode in the mini program. Verified by probing
-// the live gateway with fake credentials (2026-12-14): empty pidCode ->
-// 0300 参数异常; any non-empty pidCode passes parameter validation and
-// reaches ticket/code verification (4003 with a fake ticket). So we send
-// a persistent random pidCode.
-func (c *Client) LoginSMS(phone, code, codeKey string, risk *RiskObj) (bool, string, error) {
-	body := map[string]any{
-		"client_id": appClientID,
-		"associd":   c.assocID(),
-		"uscInfo":   map[string]any{"member": appChannelCode, "tenant": "state_grid"},
-		"quInfo": map[string]any{
-			"code": code, "codeKey": codeKey, "pidCode": c.assocID(),
-			"appCode": appChannelCode, "mobile": phone,
-			"accountType": appAccountType, "token": "", "proNo": "00000",
-			"addressProvince": "410000", "addressRegion": "", "addressCity": "",
-		},
-		"complexSliderRet": "", "complexSliderType": "", "ticket": "",
-	}
-	if risk != nil {
-		body["complexSliderRet"] = risk.ComplexSliderRet
-		body["complexSliderType"] = risk.ComplexSliderType
-		body["ticket"] = risk.Ticket
-	}
-	resp, err := c.innerAPI("/osg-open-uc0001/member/c20/f06", body)
-	if err != nil {
-		return false, "", err
-	}
-	if codeStr(resp["code"]) == "RK007" {
-		return true, "blockPuzzle", nil
-	}
-	if codeStr(resp["code"]) == "RK1003" {
-		return true, "clickImg", nil
-	}
-	if rc := resultCode(resp); rc != "0000" {
-		return false, "", fmt.Errorf("login failed: %s %s", rc, resultMessage(resp))
-	}
-	biz, _ := resp["bizrt"].(map[string]any)
-	token, _ := biz["token"].(string)
-	if token == "" {
-		return false, "", fmt.Errorf("login response has no token")
-	}
-	if err := c.cfg.update(func(c *Config) {
-		c.AOPToken = token
-		c.Phone = phone
-		c.AccessToken = ""
-		c.AccessExpiry = 0
-	}); err != nil {
-		return false, "", err
-	}
-	if err := c.InitData(); err != nil {
-		return false, "", err
-	}
-	if err := c.refreshAccessToken(); err != nil {
-		return false, "", fmt.Errorf("login ok but OAuth token failed: %w", err)
-	}
-	return false, "", nil
-}
-
 // InitData: c20/f05 -> bizrt.userInfo (userId, openId).
 func (c *Client) InitData() error {
 	cfg := c.cfg.get()
@@ -398,18 +308,26 @@ func (c *Client) InitData() error {
 		return err
 	}
 	if rc := resultCode(resp); rc != "0000" {
-		return fmt.Errorf("initData failed: %s %s (login expired?)", rc, resultMessage(resp))
+		return ErrLoginExpired
 	}
 	biz, _ := resp["bizrt"].(map[string]any)
 	ui, _ := biz["userInfo"].(map[string]any)
-	return c.cfg.update(func(c *Config) {
+	err = c.cfg.updateIf(func(c *Config) bool {
+		if c.AOPToken != cfg.AOPToken {
+			return false
+		}
 		if v, ok := ui["userId"].(string); ok {
 			c.UserID = v
 		}
 		if v, ok := ui["openId"].(string); ok {
 			c.OpenID = v
 		}
+		return true
 	})
+	if err == errUpdateAborted {
+		return ErrLoginExpired
+	}
+	return err
 }
 
 // --- Business APIs ---
@@ -422,6 +340,9 @@ func (c *Client) ConsList() ([]Household, error) {
 		"token":   cfg.AOPToken,
 	})
 	if err != nil {
+		return nil, err
+	}
+	if err := checkBiz(resp); err != nil {
 		return nil, err
 	}
 	data, _ := resp["data"].(map[string]any)
@@ -465,12 +386,18 @@ func (c *Client) Balance(h Household) (map[string]any, error) {
 	if err != nil {
 		return nil, err
 	}
+	if err := checkBiz(resp); err != nil {
+		return nil, err
+	}
 	data, _ := resp["data"].(map[string]any)
 	list, _ := data["list"].([]any)
 	if len(list) == 0 {
-		return nil, fmt.Errorf("balance: empty list (code=%v)", resp["code"])
+		return nil, fmt.Errorf("暂时没拿到余额数据，请稍后同步重试")
 	}
 	m, _ := list[0].(map[string]any)
+	if m == nil {
+		return nil, fmt.Errorf("暂时没拿到余额数据，请稍后同步重试")
+	}
 	return m, nil
 }
 
@@ -486,6 +413,9 @@ func (c *Client) LastBill(h Household) (map[string]any, error) {
 		},
 	})
 	if err != nil {
+		return nil, err
+	}
+	if err := checkBiz(resp); err != nil {
 		return nil, err
 	}
 	data, _ := resp["data"].(map[string]any)
@@ -511,6 +441,9 @@ func (c *Client) MonthlyBill(h Household, ym string) (map[string]any, error) {
 	if err != nil {
 		return nil, err
 	}
+	if err := checkBiz(resp); err != nil {
+		return nil, err
+	}
 	if data, ok := resp["data"].(map[string]any); ok && len(data) > 0 {
 		return data, nil
 	}
@@ -533,6 +466,9 @@ func (c *Client) PaymentsPage(h Household, page int, bgn, end string) ([]Payment
 		"timestamp": time.Now().UnixMilli(),
 	})
 	if err != nil {
+		return nil, 0, err
+	}
+	if err := checkBiz(resp); err != nil {
 		return nil, 0, err
 	}
 	// Response shape from JS: {count, pageNo, recordNum, payList:[...]}
@@ -584,6 +520,11 @@ func resultCode(resp map[string]any) string {
 func resultMessage(resp map[string]any) string {
 	if srv, ok := resp["srvrt"].(map[string]any); ok {
 		return str(srv["resultMessage"])
+	}
+	if d, ok := resp["data"].(map[string]any); ok {
+		if srv, ok := d["srvrt"].(map[string]any); ok {
+			return str(srv["resultMessage"])
+		}
 	}
 	return str(resp["message"])
 }

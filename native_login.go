@@ -142,7 +142,7 @@ func (c *Client) nativeAPI(path string, plain map[string]any, signHeaders bool) 
 	}
 	resp, err := c.http.Do(req)
 	if err != nil {
-		return nil, err
+		return nil, stripURLError(err)
 	}
 	defer resp.Body.Close()
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
@@ -150,29 +150,35 @@ func (c *Client) nativeAPI(path string, plain map[string]any, signHeaders bool) 
 		return nil, err
 	}
 	if resp.StatusCode != 200 {
-		return nil, fmt.Errorf("%s: HTTP %d", path, resp.StatusCode)
+		return nil, fmt.Errorf("国网服务暂时不可用（HTTP %d），请稍后再试", resp.StatusCode)
 	}
 	var outer map[string]any
 	if err := json.Unmarshal(raw, &outer); err != nil {
-		return nil, fmt.Errorf("%s: bad JSON response", path)
+		return nil, fmt.Errorf("国网服务返回异常，请稍后再试")
 	}
 	enc, _ := outer["encryptData"].(string)
 	respKey, _ := outer["respKey"].(string)
 	if enc == "" || respKey == "" {
 		msg, _ := outer["message"].(string)
-		return nil, fmt.Errorf("%s: %v %s", path, outer["code"], msg)
+		if code := str(outer["code"]); code == "RK007" || code == "RK1003" {
+			return nil, fmt.Errorf("国网要求安全验证，请稍等一会儿再试，或先在官方 App 登录一次")
+		}
+		if msg != "" {
+			return nil, fmt.Errorf("国网服务返回异常：%s", msg)
+		}
+		return nil, fmt.Errorf("国网服务暂时不可用，请稍后再试")
 	}
 	keyPlain, err := nativeDecryptRespKey(respKey)
 	if err != nil {
-		return nil, fmt.Errorf("%s: respKey decrypt: %w", path, err)
+		return nil, fmt.Errorf("国网服务返回异常，请稍后再试")
 	}
 	dec, err := sm4ECBDecryptHex(keyPlain, enc)
 	if err != nil {
-		return nil, fmt.Errorf("%s: response decrypt: %w", path, err)
+		return nil, fmt.Errorf("国网服务返回异常，请稍后再试")
 	}
 	var out map[string]any
 	if err := json.Unmarshal(dec, &out); err != nil {
-		return nil, fmt.Errorf("%s: decrypted response not JSON", path)
+		return nil, fmt.Errorf("国网服务返回异常，请稍后再试")
 	}
 	return out, nil
 }
@@ -216,6 +222,8 @@ func nativeBiz(resp map[string]any) (rc, msg string, biz map[string]any) {
 // friendlyBizError translates gateway result codes into plain language.
 func friendlyBizError(rc, msg string) error {
 	switch rc {
+	case "RK007", "RK1003":
+		return fmt.Errorf("国网要求安全验证，请稍等一会儿再试，或先在官方 App 登录一次")
 	case "0200":
 		return fmt.Errorf("发送太频繁或请求被国网拦截，请等一分钟再试")
 	case "2022", "4002":
@@ -281,7 +289,10 @@ func (c *Client) LoginSMSNative(phone, code, codeKey, businessType string) error
 		"uscInfo": nativeUSC(c.assocID(), "127.0.0.1"),
 	}, true)
 	if err != nil {
-		return err
+		if containsCJK(err.Error()) {
+			return err
+		}
+		return fmt.Errorf("连不上国网服务，请检查网络后重试")
 	}
 	rc, msg, biz := nativeBiz(resp)
 	token := ""
@@ -298,15 +309,18 @@ func (c *Client) LoginSMSNative(phone, code, codeKey, businessType string) error
 		cfg.AOPToken = token
 		cfg.Phone = phone
 		cfg.AccessToken = ""
+		cfg.RefreshToken = ""
 		cfg.AccessExpiry = 0
+		cfg.UserID = ""
+		cfg.OpenID = ""
 	}); err != nil {
-		return err
+		return fmt.Errorf("保存登录状态失败，请重试")
 	}
-	if err := c.InitData(); err != nil {
-		return fmt.Errorf("登录成功，但获取户号信息失败，请点「立即同步」重试")
-	}
-	if err := c.refreshAccessToken(); err != nil {
-		return fmt.Errorf("登录成功，但获取户号信息失败，请点「立即同步」重试")
-	}
+	// Best-effort bootstrap: token is saved, so login counts as success
+	// even if these fail; SyncAll retries them and reports in plain
+	// language. Returning an error here would strand the user on the
+	// login page with a consumed SMS code.
+	_ = c.InitData()
+	_ = c.refreshAccessToken()
 	return nil
 }

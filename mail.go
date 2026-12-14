@@ -22,36 +22,38 @@ func sendQQMail(cfg Config, subject, htmlBody string) error {
 	conn, err := tls.DialWithDialer(&net.Dialer{Timeout: 20 * time.Second},
 		"tcp", "smtp.qq.com:465", &tls.Config{ServerName: "smtp.qq.com"})
 	if err != nil {
-		return err
+		return fmt.Errorf("连不上 QQ 邮箱服务器，请检查网络后重试")
 	}
 	defer conn.Close()
+	_ = conn.SetDeadline(time.Now().Add(60 * time.Second))
 	client, err := smtp.NewClient(conn, "smtp.qq.com")
 	if err != nil {
-		return err
+		return fmt.Errorf("连不上 QQ 邮箱服务器，请检查网络后重试")
 	}
 	auth := smtp.PlainAuth("", cfg.QQEmail, cfg.QQAuthCode, "smtp.qq.com")
 	if err := client.Auth(auth); err != nil {
-		return fmt.Errorf("QQ邮箱登录失败（检查授权码）: %w", err)
+		return fmt.Errorf("QQ 邮箱登录失败，请检查邮箱和授权码是否正确")
 	}
 	if err := client.Mail(cfg.QQEmail); err != nil {
-		return err
+		return fmt.Errorf("邮件发送失败，请检查 QQ 邮箱设置")
 	}
 	for _, rcpt := range recipients {
 		if err := client.Rcpt(rcpt); err != nil {
-			return fmt.Errorf("收件人 %s 被拒: %w", rcpt, err)
+			return fmt.Errorf("收件邮箱 %s 被拒，请检查地址是否正确", rcpt)
 		}
 	}
 	w, err := client.Data()
 	if err != nil {
-		return err
+		return fmt.Errorf("邮件发送失败，请稍后再试")
 	}
 	if _, err := w.Write([]byte(msg)); err != nil {
-		return err
+		return fmt.Errorf("邮件发送失败，请稍后再试")
 	}
 	if err := w.Close(); err != nil {
-		return err
+		return fmt.Errorf("邮件发送失败，请稍后再试")
 	}
-	return client.Quit()
+	_ = client.Quit()
+	return nil
 }
 
 func buildMail(from, to, subject, htmlBody string) string {
@@ -70,7 +72,7 @@ func renderDailyMail(sums []HouseholdSummary, syncErr error) (string, string) {
 			alert = true
 		}
 	}
-	subject := fmt.Sprintf("%s", now.Format("2006-01-02"))
+	subject := "电费日报 " + now.Format("2006-01-02")
 	if alert {
 		subject = "电费提醒 " + now.Format("2006-01-02") + " 请查看"
 	}
@@ -78,7 +80,7 @@ func renderDailyMail(sums []HouseholdSummary, syncErr error) (string, string) {
 	b.WriteString(`<div style="font-family:-apple-system,'PingFang SC','Microsoft YaHei',sans-serif;max-width:640px;margin:0 auto;color:#1f2937">`)
 	fmt.Fprintf(&b, `<h2 style="color:#0f766e">电费日报 · %s</h2>`, now.Format("2006年1月2日"))
 	if syncErr != nil {
-		fmt.Fprintf(&b, `<p style="background:#fef2f2;border:1px solid #fecaca;padding:12px;border-radius:8px;color:#b91c1c">今日同步失败：%s<br>如提示登录过期，请打开控制台重新登录。</p>`, htmlEscape(syncErr.Error()))
+		fmt.Fprintf(&b, `<p style="background:#fef2f2;border:1px solid #fecaca;padding:12px;border-radius:8px;color:#b91c1c">今日同步失败：%s<br>如提示登录过期，请打开控制台重新登录。</p>`, htmlEscape(humanError(syncErr)))
 	}
 	for _, s := range sums {
 		name := s.Household.ConsName
@@ -135,10 +137,11 @@ func parseRecipients(s string) []string {
 	var out []string
 	for _, f := range fields {
 		f = strings.TrimSpace(f)
-		if f == "" || seen[f] {
+		key := strings.ToLower(f)
+		if f == "" || seen[key] {
 			continue
 		}
-		seen[f] = true
+		seen[key] = true
 		out = append(out, f)
 	}
 	return out

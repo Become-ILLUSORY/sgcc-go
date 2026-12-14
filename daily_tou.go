@@ -40,6 +40,9 @@ func parseDailyTOUResponse(consNo string, resp map[string]any) []DailyUsage {
 			continue
 		}
 		day = strings.ReplaceAll(day, "/", "-")
+		if _, err := time.Parse("2006-01-02", day); err != nil {
+			continue
+		}
 		out = append(out, DailyUsage{
 			ConsNo: consNo, Date: day,
 			Total: num(m["dayElePq"]), Valley: num(m["thisVPq"]),
@@ -55,7 +58,7 @@ func parseDailyTOUResponse(consNo string, resp map[string]any) []DailyUsage {
 func (c *Client) FetchDailyTOU(h Household) ([]DailyUsage, error) {
 	cfg := c.cfg.get()
 	if cfg.AOPToken == "" {
-		return nil, fmt.Errorf("not logged in")
+		return nil, fmt.Errorf("还没有登录国网账号，请先登录")
 	}
 	now := time.Now().In(shanghai)
 	start := now.AddDate(0, 0, -32).Format("2006-01-02")
@@ -113,7 +116,7 @@ func (c *Client) FetchDailyTOU(h Household) ([]DailyUsage, error) {
 	}
 	resp, err := c.http.Do(req)
 	if err != nil {
-		return nil, err
+		return nil, stripURLError(err)
 	}
 	defer resp.Body.Close()
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
@@ -121,26 +124,26 @@ func (c *Client) FetchDailyTOU(h Household) ([]DailyUsage, error) {
 		return nil, err
 	}
 	if resp.StatusCode != 200 {
-		return nil, fmt.Errorf("c24/f01 HTTP %d", resp.StatusCode)
+		return nil, fmt.Errorf("日用电分时数据暂时拿不到")
 	}
 	var outer map[string]any
 	if err := json.Unmarshal(raw, &outer); err != nil {
-		return nil, fmt.Errorf("c24/f01 bad JSON")
+		return nil, fmt.Errorf("日用电分时数据暂时拿不到")
 	}
 	if enc, ok := outer["encryptData"].(string); ok && enc != "" {
 		dec, err := sm4ECBDecrypt(c.rsi, enc)
 		if err != nil {
-			return nil, fmt.Errorf("c24/f01 decrypt: %w", err)
+			return nil, fmt.Errorf("日用电分时数据暂时拿不到")
 		}
 		var out map[string]any
 		if err := json.Unmarshal(dec, &out); err != nil {
-			return nil, fmt.Errorf("c24/f01 decrypted not JSON")
+			return nil, fmt.Errorf("日用电分时数据暂时拿不到")
 		}
 		outer = out
 	}
 	rows := parseDailyTOUResponse(h.ConsNo, outer)
 	if len(rows) == 0 {
-		return nil, fmt.Errorf("c24/f01 returned no daily rows (code=%v)", outer["code"])
+		return nil, fmt.Errorf("日用电分时数据暂时拿不到")
 	}
 	return rows, nil
 }

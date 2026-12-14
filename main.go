@@ -32,7 +32,7 @@ func main() {
 		// A business error means the envelope was accepted; a gateway/
 		// decrypt error means our envelope is wrong. No real SMS is sent
 		// to 00000000000.
-		_, err := client.SendSMSCode("00000000000")
+		_, _, err := client.SendSMSCodeNative("00000000000")
 		log.Printf("probe result: %v", err)
 		return
 	}
@@ -46,32 +46,54 @@ func main() {
 		addr = ":8080"
 	}
 	log.Printf("sgcc-go listening on %s, data dir %s", addr, abs)
-	log.Fatal(http.ListenAndServe(addr, server.routes()))
+	srv := &http.Server{Addr: addr, Handler: server.routes(),
+		ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 120 * time.Second}
+	log.Fatal(srv.ListenAndServe())
 }
 
 // scheduler runs sync + daily mail at 06:25 Asia/Shanghai.
 // Failures (including expired login) still send an alert mail —
 // never silent.
 func scheduler(cfg *configStore, syncer *Syncer) {
+	// Catch up if the host was off at 06:25 today and no sync ran yet.
+	if cfg.get().SetupDone && cfg.get().AOPToken != "" {
+		now := time.Now().In(shanghai)
+		today625 := time.Date(now.Year(), now.Month(), now.Day(), 6, 25, 0, 0, shanghai)
+		if now.After(today625) && !syncer.store.syncedOn(now.Format("2006-01-02")) {
+			log.Printf("catching up missed daily sync")
+			runDaily(cfg, syncer)
+		}
+	}
 	for {
 		now := time.Now().In(shanghai)
 		next := time.Date(now.Year(), now.Month(), now.Day(), 6, 25, 0, 0, shanghai)
 		if !next.After(now) {
 			next = next.AddDate(0, 0, 1)
 		}
-		log.Printf("next daily sync at %s", next.Format("2006-01-02 15:04"))
+		log.Printf("next daily sync at %s Asia/Shanghai", next.Format("2006-01-02 15:04"))
 		time.Sleep(time.Until(next))
 		if !cfg.get().SetupDone {
 			continue
 		}
-		syncErr := syncer.SyncAll()
-		if syncErr != nil {
-			log.Printf("daily sync failed: %v", syncErr)
+		runDaily(cfg, syncer)
+	}
+}
+
+func runDaily(cfg *configStore, syncer *Syncer) {
+	defer func() {
+		if r := recover(); r != nil {
+			log.Printf("daily sync panic recovered: %v", r)
 		}
-		sums, _ := syncer.summaries()
-		subject, body := renderDailyMail(sums, syncErr)
-		if err := sendQQMail(cfg.get(), subject, body); err != nil {
-			log.Printf("daily mail failed: %v", err)
-		}
+	}()
+	syncErr := syncer.SyncAll()
+	if syncErr != nil {
+		log.Printf("daily sync failed: %s", sanitizeForLog(syncErr.Error()))
+	}
+	sums, _ := syncer.summaries()
+	subject, body := renderDailyMail(sums, syncErr)
+	if err := sendQQMail(cfg.get(), subject, body); err != nil {
+		log.Printf("daily mail failed: %s", sanitizeForLog(err.Error()))
+		syncer.store.logSync(time.Now().In(shanghai).Format("2006-01-02 15:04:05"),
+			false, "daily mail failed: "+err.Error())
 	}
 }

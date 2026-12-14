@@ -51,12 +51,14 @@ let state=null,currentCons=null,tab='monitor',payPage=1;
 function showErr(m){const e=$('#err');e.textContent=m||'';e.style.display=m?'block':'none';if(m)e.scrollIntoView({behavior:'smooth',block:'center'})}
 let toastTimer=null;
 function toast(m){const t=$('#toast');t.textContent=m;t.style.display='block';clearTimeout(toastTimer);toastTimer=setTimeout(()=>t.style.display='none',3200)}
-async function api(path,opts){const r=await fetch(path,opts);const d=await r.json().catch(()=>({}));
- if(r.status===401){renderAccess();throw new Error('unauthorized')}
- if(!r.ok)throw new Error(d.error||('HTTP '+r.status));return d}
+function esc(s){return String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
+async function api(path,opts){let r;try{r=await fetch(path,opts)}catch(e){throw new Error('连不上服务，请检查网络')}
+ const d=await r.json().catch(()=>({}));
+ if(r.status===401){renderAccess();throw new Error(d.error||'请先输入访问密码')}
+ if(!r.ok)throw new Error(d.error||'操作失败，请稍后再试');return d}
 function post(path,body){return api(path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body||{})})}
 async function boot(){
- try{state=await api('/api/state')}catch(e){return}
+ try{state=await api('/api/state')}catch(e){$('#view').innerHTML='<div class="card center"><h3>暂时打不开</h3><p class="note">'+esc(e.message)+'</p><button class="btn" onclick="boot()">重试</button></div>';return}
  if(state.setup===false){$('#tabs').style.display='none';$('#account').style.display='none';return renderSetup()}
  if(!state.loggedIn){$('#tabs').style.display='none';$('#account').style.display='none';return renderLogin()}
  $('#tabs').style.display='flex';$('#account').style.display='flex';
@@ -122,7 +124,7 @@ function cur(){return (state.households||[]).find(h=>h.Household.cons_no===curre
 function render(){tab==='monitor'?renderMonitor():renderPayments()}
 function householdSelect(){return ` + "`" + `<select onchange="currentCons=this.value;payPage=1;render()" style="max-width:420px">
  ${(state.households||[]).map(h=>` + "`" + `<option value="${h.Household.cons_no}" ${h.Household.cons_no===currentCons?'selected':''}>
- ${h.Household.cons_name||'户号'} · ${h.Household.cons_no_dst||h.Household.cons_no}</option>` + "`" + `).join('')}</select>` + "`" + `}
+ ${esc(h.Household.cons_name||'户号')} · ${esc(h.Household.cons_no_dst||h.Household.cons_no)}</option>` + "`" + `).join('')}</select>` + "`" + `}
 function renderMonitor(){const s=cur();if(!s){$('#view').innerHTML='<div class="card center"><h3>还没有数据</h3><p class="note">点下面的按钮，把户号和电费同步过来。</p><button class="btn" onclick="doSync(this)">立即同步</button></div>';return}
  const sn=s.Snapshot||{};const payable=sn.payable>0;
  const lastMonth=(s.Monthly||[]).length>1?s.Monthly[s.Monthly.length-2]:null;
@@ -146,7 +148,7 @@ function renderMonitor(){const s=cur();if(!s){$('#view').innerHTML='<div class="
  <div class="card"><h3>日用电量与谷/峰分时（近30天）</h3>${dailyChart(s.Daily||[])}</div>
  <div class="card"><h3>日报收件人</h3>
  <p class="note">每天早上 6:25 的电费日报发到这些邮箱，可填多个，逗号分开；留空就发给设置里的 QQ 邮箱。</p>
- <div class="row"><input id="mailTo" style="flex:1" placeholder="a@qq.com, b@163.com" value="${state.mailTo||''}">
+ <div class="row"><input id="mailTo" style="flex:1" placeholder="a@qq.com, b@163.com" value="${esc(state.mailTo||'')}">
  <button class="btn" onclick="saveMailTo(this)">保存</button>
  <button class="btn ghost" onclick="mailTest(this)">测试邮件</button></div></div>` + "`" + `}
 function stat(k,v,u,cls){return ` + "`" + `<div class="stat"><div class="k">${k}</div><div class="v ${cls||''}">${v} <span class="u">${u}</span></div></div>` + "`" + `}
@@ -181,10 +183,10 @@ async function renderPayments(){const s=cur();
  <div class="row" style="margin-top:12px"><button class="btn ghost" onclick="payPage=Math.max(1,payPage-1);renderPayments()">上一页</button>
  <span id="payInfo" class="note"></span>
  <button class="btn ghost" onclick="payPage++;renderPayments()">下一页</button></div></div>` + "`" + `;
- if(!s)return;
+ if(!s){$('#payList').innerHTML='<p class="note">还没有户号数据，先到「用电概览」同步一次。</p>';return}
  try{const d=await api('/api/payments?consNo='+encodeURIComponent(s.Household.cons_no)+'&page='+payPage);
   $('#payList').innerHTML=d.list&&d.list.length?` + "`" + `<table><tr><th>交费日期</th><th>金额</th><th>渠道</th></tr>
-  ${d.list.map(p=>` + "`" + `<tr><td>${p.pay_date}</td><td>¥${fmt(p.amount)}</td><td>${p.channel||'--'}</td></tr>` + "`" + `).join('')}</table>` + "`" + `
+  ${d.list.map(p=>` + "`" + `<tr><td>${esc(p.pay_date)}</td><td>¥${fmt(p.amount)}</td><td>${esc(p.channel||'--')}</td></tr>` + "`" + `).join('')}</table>` + "`" + `
    :'<p class="note">暂无交费记录。点「用电概览」里的刷新数据后，这里会显示近一年的记录。</p>';
   $('#payInfo').textContent='第 '+d.page+' 页 · 共 '+d.total+' 条'}
  catch(e){showErr(e.message)}}

@@ -29,6 +29,7 @@ jobs:
           name: sgcc-go-binaries
           path: sgcc-go-linux-*
   docker:
+    needs: binary
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -44,6 +45,8 @@ jobs:
           context: .
           platforms: linux/arm64,linux/amd64
           push: true
-          tags: ghcr.io/become-illusory/sgcc-go:latest
+          tags: |
+            ghcr.io/become-illusory/sgcc-go:latest
+            ghcr.io/become-illusory/sgcc-go:${{ github.sha }}
           cache-from: type=gha
           cache-to: type=gha,mode=max

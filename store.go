@@ -86,12 +86,15 @@ func openStore(dir string) (*Store, error) {
 			return nil, err
 		}
 	}
+	if err := s.migrate(); err != nil {
+		return nil, err
+	}
 	return s, nil
 }
 
 func (s *Store) upsertHouseholds(list []Household, ts string) error {
 	for _, h := range list {
-		_, err := s.db.Exec(`INSERT INTO households VALUES(?,?,?,?,?,?,?)
+		_, err := s.db.Exec(`INSERT INTO households(cons_no,cons_no_dst,cons_name,pro_no,elec_type,org_no,updated_at) VALUES(?,?,?,?,?,?,?)
 			ON CONFLICT(cons_no) DO UPDATE SET cons_no_dst=excluded.cons_no_dst,
 			cons_name=excluded.cons_name, pro_no=excluded.pro_no,
 			elec_type=excluded.elec_type, org_no=excluded.org_no, updated_at=excluded.updated_at`,
@@ -109,7 +112,7 @@ func (s *Store) households() ([]Household, error) {
 		return nil, err
 	}
 	defer rows.Close()
-	var out []Household
+	out := []Household{}
 	for rows.Next() {
 		var h Household
 		if err := rows.Scan(&h.ConsNo, &h.ConsNoDst, &h.ConsName, &h.ProNo, &h.ElecType, &h.OrgNo); err != nil {
@@ -121,7 +124,7 @@ func (s *Store) households() ([]Household, error) {
 }
 
 func (s *Store) upsertSnapshot(sn Snapshot) error {
-	_, err := s.db.Exec(`INSERT INTO snapshots VALUES(?,?,?,?,?,?,?,?)
+	_, err := s.db.Exec(`INSERT INTO snapshots(cons_no,date,balance,payable,cons_type,last_month_fee,last_month_pq,updated_at) VALUES(?,?,?,?,?,?,?,?)
 		ON CONFLICT(cons_no,date) DO UPDATE SET balance=excluded.balance,
 		payable=excluded.payable, cons_type=excluded.cons_type,
 		last_month_fee=excluded.last_month_fee, last_month_pq=excluded.last_month_pq,
@@ -140,11 +143,14 @@ func (s *Store) latestSnapshot(consNo string) (*Snapshot, error) {
 	if err == sql.ErrNoRows {
 		return nil, nil
 	}
-	return &sn, err
+	if err != nil {
+		return nil, err
+	}
+	return &sn, nil
 }
 
 func (s *Store) upsertMonthly(m Monthly) error {
-	_, err := s.db.Exec(`INSERT INTO monthly VALUES(?,?,?,?)
+	_, err := s.db.Exec(`INSERT INTO monthly(cons_no,ym,fee,pq) VALUES(?,?,?,?)
 		ON CONFLICT(cons_no,ym) DO UPDATE SET fee=excluded.fee, pq=excluded.pq`,
 		m.ConsNo, m.YM, m.Fee, m.Pq)
 	return err
@@ -157,7 +163,7 @@ func (s *Store) monthlyList(consNo string, limit int) ([]Monthly, error) {
 		return nil, err
 	}
 	defer rows.Close()
-	var out []Monthly
+	out := []Monthly{}
 	for rows.Next() {
 		var m Monthly
 		if err := rows.Scan(&m.ConsNo, &m.YM, &m.Fee, &m.Pq); err != nil {
@@ -173,7 +179,7 @@ func (s *Store) monthlyList(consNo string, limit int) ([]Monthly, error) {
 }
 
 func (s *Store) upsertDaily(d DailyUsage) error {
-	_, err := s.db.Exec(`INSERT INTO daily_usage VALUES(?,?,?,?,?,?,?,?)
+	_, err := s.db.Exec(`INSERT INTO daily_usage(cons_no,date,total,valley,flat,peak,tip,source) VALUES(?,?,?,?,?,?,?,?)
 		ON CONFLICT(cons_no,date) DO UPDATE SET total=excluded.total,
 		valley=excluded.valley, flat=excluded.flat, peak=excluded.peak,
 		tip=excluded.tip, source=excluded.source`,
@@ -188,7 +194,7 @@ func (s *Store) dailyList(consNo string, limit int) ([]DailyUsage, error) {
 		return nil, err
 	}
 	defer rows.Close()
-	var out []DailyUsage
+	out := []DailyUsage{}
 	for rows.Next() {
 		var d DailyUsage
 		if err := rows.Scan(&d.ConsNo, &d.Date, &d.Total, &d.Valley, &d.Flat, &d.Peak, &d.Tip, &d.Source); err != nil {
@@ -204,7 +210,7 @@ func (s *Store) dailyList(consNo string, limit int) ([]DailyUsage, error) {
 
 func (s *Store) upsertPayments(list []Payment) error {
 	for _, p := range list {
-		if _, err := s.db.Exec(`INSERT OR IGNORE INTO payments VALUES(?,?,?,?,?)`,
+		if _, err := s.db.Exec(`INSERT OR IGNORE INTO payments(cons_no,pay_date,amount,channel,raw) VALUES(?,?,?,?,?)`,
 			p.ConsNo, p.PayDate, p.Amount, p.Channel, p.Raw); err != nil {
 			return err
 		}
@@ -213,6 +219,15 @@ func (s *Store) upsertPayments(list []Payment) error {
 }
 
 func (s *Store) paymentsPage(consNo string, page, size int) ([]Payment, int, error) {
+	if page < 1 {
+		page = 1
+	}
+	if page > 10000 {
+		page = 10000
+	}
+	if size < 1 || size > 100 {
+		size = 20
+	}
 	var total int
 	if err := s.db.QueryRow(`SELECT COUNT(*) FROM payments WHERE cons_no=?`, consNo).Scan(&total); err != nil {
 		return nil, 0, err
@@ -224,7 +239,7 @@ func (s *Store) paymentsPage(consNo string, page, size int) ([]Payment, int, err
 		return nil, 0, err
 	}
 	defer rows.Close()
-	var out []Payment
+	out := []Payment{}
 	for rows.Next() {
 		var p Payment
 		if err := rows.Scan(&p.ConsNo, &p.PayDate, &p.Amount, &p.Channel); err != nil {
@@ -243,7 +258,10 @@ func (s *Store) latestPayment(consNo string) (*Payment, error) {
 	if err == sql.ErrNoRows {
 		return nil, nil
 	}
-	return &p, err
+	if err != nil {
+		return nil, err
+	}
+	return &p, nil
 }
 
 func (s *Store) logSync(ts string, ok bool, msg string) {
@@ -251,5 +269,76 @@ func (s *Store) logSync(ts string, ok bool, msg string) {
 	if ok {
 		v = 1
 	}
-	_, _ = s.db.Exec(`INSERT INTO sync_log(ts,ok,message) VALUES(?,?,?)`, ts, v, msg)
+	_, _ = s.db.Exec(`INSERT INTO sync_log(ts,ok,message) VALUES(?,?,?)`, ts, v, sanitizeForLog(msg))
+	_, _ = s.db.Exec(`DELETE FROM sync_log WHERE id NOT IN (SELECT id FROM sync_log ORDER BY id DESC LIMIT 500)`)
+}
+
+// migrate adds columns introduced after a table first shipped, so old
+// data directories keep working across upgrades.
+func (s *Store) migrate() error {
+	cols := map[string]map[string]string{
+		"households":  {"cons_no_dst": "TEXT", "cons_name": "TEXT", "pro_no": "TEXT", "elec_type": "TEXT", "org_no": "TEXT", "updated_at": "TEXT"},
+		"snapshots":   {"balance": "REAL", "payable": "REAL", "cons_type": "TEXT", "last_month_fee": "REAL", "last_month_pq": "REAL", "updated_at": "TEXT"},
+		"monthly":     {"fee": "REAL", "pq": "REAL"},
+		"daily_usage": {"total": "REAL", "valley": "REAL", "flat": "REAL", "peak": "REAL", "tip": "REAL", "source": "TEXT"},
+		"payments":    {"channel": "TEXT", "raw": "TEXT"},
+		"sync_log":    {"ok": "INTEGER", "message": "TEXT"},
+	}
+	for table, want := range cols {
+		rows, err := s.db.Query("PRAGMA table_info(" + table + ")")
+		if err != nil {
+			return err
+		}
+		have := map[string]bool{}
+		for rows.Next() {
+			var cid int
+			var name, typ string
+			var notnull, pk int
+			var dflt any
+			if err := rows.Scan(&cid, &name, &typ, &notnull, &dflt, &pk); err != nil {
+				rows.Close()
+				return err
+			}
+			have[name] = true
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		for name, typ := range want {
+			if !have[name] {
+				if _, err := s.db.Exec("ALTER TABLE " + table + " ADD COLUMN " + name + " " + typ); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	_, err := s.db.Exec("PRAGMA user_version=1")
+	return err
+}
+
+// replaceHouseholds makes the stored set match the account's current
+// bound households (unbound/switched accounts do not linger).
+func (s *Store) replaceHouseholds(list []Household, ts string) error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec("DELETE FROM households"); err != nil {
+		return err
+	}
+	for _, h := range list {
+		if _, err := tx.Exec(`INSERT INTO households(cons_no,cons_no_dst,cons_name,pro_no,elec_type,org_no,updated_at)
+			VALUES(?,?,?,?,?,?,?)`, h.ConsNo, h.ConsNoDst, h.ConsName, h.ProNo, h.ElecType, h.OrgNo, ts); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+func (s *Store) syncedOn(date string) bool {
+	var n int
+	err := s.db.QueryRow(`SELECT COUNT(*) FROM sync_log WHERE ts LIKE ?`, date+"%").Scan(&n)
+	return err == nil && n > 0
 }

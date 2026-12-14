@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -18,13 +19,18 @@ type Syncer struct {
 	cfg    *configStore
 	store  *Store
 	client *Client
+	mu     sync.Mutex
 }
 
 func (s *Syncer) SyncAll() error {
+	if !s.mu.TryLock() {
+		return fmt.Errorf("正在同步中，请稍等")
+	}
+	defer s.mu.Unlock()
 	now := time.Now().In(shanghai)
 	ts := now.Format("2006-01-02 15:04:05")
 	err := s.syncAll(now)
-	s.store.logSync(ts, err == nil, errString(err))
+	s.store.logSync(ts, err == nil, sanitizeForLog(errString(err)))
 	return err
 }
 
@@ -36,26 +42,29 @@ func errString(err error) string {
 }
 
 func (s *Syncer) syncAll(now time.Time) error {
+	if s.cfg.get().AOPToken == "" {
+		return fmt.Errorf("还没有登录国网账号，请先登录")
+	}
+	if s.cfg.get().UserID == "" {
+		_ = s.client.InitData()
+	}
 	if err := s.client.ensureAccessToken(); err != nil {
-		return fmt.Errorf("access token: %w", err)
+		return err
 	}
 	households, err := s.client.ConsList()
 	if err != nil {
-		return fmt.Errorf("cons list: %w", err)
+		return err
 	}
 	if len(households) == 0 {
-		// Fall back to stored households (e.g. transient empty list).
-		households, _ = s.store.households()
-		if len(households) == 0 {
-			return fmt.Errorf("no bound households found for this account")
-		}
-	} else {
-		_ = s.store.upsertHouseholds(households, now.Format("2006-01-02 15:04:05"))
+		return fmt.Errorf("这个账号还没有绑定户号，请先在网上国网绑定")
+	}
+	if err := s.store.replaceHouseholds(households, now.Format("2006-01-02 15:04:05")); err != nil {
+		return fmt.Errorf("保存户号失败，请重试")
 	}
 	var errs []string
 	for _, h := range households {
 		if err := s.syncHousehold(h, now); err != nil {
-			errs = append(errs, h.ConsNoDst+": "+err.Error())
+			errs = append(errs, humanError(err))
 		}
 	}
 	if len(errs) > 0 {
@@ -67,7 +76,7 @@ func (s *Syncer) syncAll(now time.Time) error {
 func (s *Syncer) syncHousehold(h Household, now time.Time) error {
 	bal, err := s.client.Balance(h)
 	if err != nil {
-		return fmt.Errorf("balance: %w", err)
+		return err
 	}
 	sn := Snapshot{
 		ConsNo: h.ConsNo, Date: now.Format("2006-01-02"),
@@ -82,6 +91,9 @@ func (s *Syncer) syncHousehold(h Household, now time.Time) error {
 	if bill, err := s.client.LastBill(h); err == nil && bill != nil {
 		sn.LastMonthFee = firstNum(bill, "totalAmount", "elecFee", "amount")
 		sn.LastMonthPq = firstNum(bill, "totalPq", "elecPq", "pq")
+	} else if prev, _ := s.store.latestSnapshot(h.ConsNo); prev != nil {
+		// Keep yesterday's good values instead of overwriting with 0.
+		sn.LastMonthFee, sn.LastMonthPq = prev.LastMonthFee, prev.LastMonthPq
 	}
 	if err := s.store.upsertSnapshot(sn); err != nil {
 		return err
@@ -107,7 +119,7 @@ func (s *Syncer) syncHousehold(h Household, now time.Time) error {
 		list, count, err := s.client.PaymentsPage(h, page, bgn, end)
 		if err != nil {
 			if page == 1 {
-				return fmt.Errorf("payments: %w", err)
+				return err
 			}
 			break
 		}
@@ -124,7 +136,7 @@ func (s *Syncer) syncHousehold(h Household, now time.Time) error {
 		}
 	} else {
 		s.store.logSync(now.Format("2006-01-02 15:04:05"), false,
-			"daily TOU: "+err.Error())
+			sanitizeForLog("daily TOU: "+err.Error()))
 	}
 	return nil
 }
@@ -161,12 +173,18 @@ func (s *Syncer) summaries() ([]HouseholdSummary, error) {
 	}
 	cfg := s.cfg.get()
 	now := time.Now().In(shanghai)
-	var out []HouseholdSummary
+	out := []HouseholdSummary{}
 	for _, h := range households {
 		sum := HouseholdSummary{Household: h}
 		sum.Snapshot, _ = s.store.latestSnapshot(h.ConsNo)
 		sum.Monthly, _ = s.store.monthlyList(h.ConsNo, 12)
-		sum.Daily, _ = s.store.dailyList(h.ConsNo, 30)
+		if sum.Monthly == nil {
+			sum.Monthly = []Monthly{}
+		}
+		sum.Daily, _ = s.store.dailyList(h.ConsNo, 62)
+		if sum.Daily == nil {
+			sum.Daily = []DailyUsage{}
+		}
 		sum.LatestPay, _ = s.store.latestPayment(h.ConsNo)
 		curYM := now.Format("200601")
 		year := now.Format("2006")
