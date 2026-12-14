@@ -13,4 +13,9 @@ const (
 	captchaImageAID  = "190900660"
 	appID            = "wx5899bdb8721621d6"
 	apiBaseURL       = "https://csc-open.sgcc.com.cn:28086"
+	// Native app channel (csc-service) envelope keys, app-level constants
+	// extracted from libnacontroller.so strings (getKey1/getKey2 material).
+	nativeBaseURL    = "https://csc-service.sgcc.com.cn:28630"
+	nativeSM2Public  = "04D54900D0B810444F98F4ECBA5DE20CACE10BF02635F3B4358EE24367519148B34CC4EB8421B220BA112BCA0CA6A43EAB10B96DD35A61E27921F09E81E622F10C"
+	nativeSM2Private = "7915640AAC310B269B0EB6A6D1978113F41DD56E3F2C6368D4696E9C90BE82F4"
 )

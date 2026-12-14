@@ -197,3 +197,27 @@ func TestExtractTokenFromHAR(t *testing.T) {
 		t.Fatal("empty HAR should error")
 	}
 }
+
+func TestNativeEnvelopeRoundTrip(t *testing.T) {
+	// respKey decrypt: encrypt a 32-char hex string with the native
+	// public key's counterpart is not possible (different key pair),
+	// so verify SM4 hex round-trip and sign/header helpers instead.
+	ct, err := sm4ECBEncryptHex("0123456789abcdef0123456789abcdef01", []byte(`{"a":1}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pt, err := sm4ECBDecryptHex("0123456789abcdef0123456789abcdef01", ct)
+	if err != nil || string(pt) != `{"a":1}` {
+		t.Fatalf("pt=%s err=%v", pt, err)
+	}
+	if _, err := nativePublicKey(); err != nil {
+		t.Fatal(err)
+	}
+	rc, msg, biz := nativeBiz(map[string]any{"data": map[string]any{
+		"srvrt": map[string]any{"resultCode": "2022", "resultMessage": "手机号不符合规则"},
+		"bizrt": nil,
+	}})
+	if rc != "2022" || msg == "" || biz != nil {
+		t.Fatalf("rc=%s msg=%s biz=%v", rc, msg, biz)
+	}
+}

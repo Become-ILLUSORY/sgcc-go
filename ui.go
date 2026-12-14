@@ -80,10 +80,10 @@ function renderLogin(){$('#view').innerHTML=` + "`" + `
  <div class="row"><input id="sms" inputmode="numeric" placeholder="短信验证码" style="flex:1">
  <button class="btn ghost" id="smsBtn" onclick="sendSMS()">获取验证码</button></div>
  <button class="btn" style="width:100%" onclick="doLogin()">登录</button>
- <p class="note">如触发风控，会弹出滑块验证，拖动一次即可。登录状态由本机托管，过期会邮件提醒。</p>
+ <p class="note">登录状态由本机托管，过期会邮件提醒。</p>
  <hr style="border:none;border-top:1px solid #e5e7eb;margin:18px 0">
- <h3>导入小程序登录态（推荐）</h3>
- <p class="note">国网登录校验微信 jsCode，浏览器里无法直接完成。请用 ProxyPin 等工具抓包微信「网上国网」小程序打开首页的请求，导出 HAR 后在此上传；文件只在本机解析，登录态加密保存。也可以直接粘贴 token。</p>
+ <h3>导入小程序登录态（备选）</h3>
+ <p class="note">短信登录不可用时，可用 ProxyPin 等工具抓包微信「网上国网」小程序打开首页的请求，导出 HAR 后在此上传；文件只在本机解析，登录态加密保存。也可以直接粘贴 token。</p>
  <input type="file" id="harFile" accept=".har,.json">
  <button class="btn" style="width:100%" onclick="importHAR()">上传 HAR 导入</button>
  <label>或粘贴 token</label><input id="tokenPaste" placeholder="36 位登录 token">

@@ -174,7 +174,7 @@ func (s *Server) handleSMS(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 400, map[string]any{"error": "请输入 11 位手机号"})
 		return
 	}
-	codeKey, err := s.client.SendSMSCode(in.Phone)
+	codeKey, err := s.client.SendSMSCodeNative(in.Phone)
 	if err != nil {
 		writeJSON(w, 502, map[string]any{"error": err.Error()})
 		return
@@ -195,14 +195,8 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	codeKey := s.smsKeys[in.Phone]
 	s.mu.Unlock()
-	needCaptcha, kind, err := s.client.LoginSMS(in.Phone, in.Code, codeKey, in.Risk)
-	if err != nil {
+	if err := s.client.LoginSMSNative(in.Phone, in.Code, codeKey); err != nil {
 		writeJSON(w, 502, map[string]any{"error": err.Error()})
-		return
-	}
-	if needCaptcha {
-		writeJSON(w, 200, map[string]any{"needCaptcha": true, "kind": kind,
-			"aid": map[string]string{"blockPuzzle": captchaSliderAID, "clickImg": captchaImageAID}[kind]})
 		return
 	}
 	// First sync right after login.
