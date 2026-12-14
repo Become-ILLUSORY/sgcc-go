@@ -163,6 +163,30 @@ func TestParseRecipients(t *testing.T) {
 	}
 }
 
+func TestOAuthStateKeyIsClientSecret(t *testing.T) {
+	// JS: state = encryptBodyData(client_screct, AOP_RSI32 + sign),
+	// encryptBodyData(key, data). Regression: key was wrongly the RSI.
+	dir := t.TempDir()
+	cfg, err := openConfig(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := newClient(cfg)
+	now := int64(1797255044000)
+	h := c.oauthHeaders(now)
+	dec, err := sm4ECBDecrypt(appClientSecret, h.Get("state"))
+	if err != nil {
+		t.Fatalf("state not decryptable with client_secret: %v", err)
+	}
+	want := c.assocID() + signData(appClientID+"1797255044000")
+	if string(dec) != want {
+		t.Fatalf("state plaintext mismatch")
+	}
+	if h.Get("User-Agent") == "" || h.Get("Referer") == "" {
+		t.Fatal("oauth headers must carry WeChat UA/Referer (gateway WAF 405)")
+	}
+}
+
 func TestExtractTokenFromHAR(t *testing.T) {
 	har := `{"log":{"entries":[{"request":{"url":"https://csc-open.sgcc.com.cn:28086/oauth2/oauth/authorize?client_id=x&rsi=0123456789abcdef0123456789abcdef0123&timestamp=1"}}]}}`
 	tok, err := extractTokenFromHAR([]byte(har))

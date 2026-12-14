@@ -12,6 +12,8 @@ import (
 	"time"
 )
 
+const wechatUA = "Mozilla/5.0 (Linux; Android 13; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/116.0.0.0 Mobile Safari/537.36 XWEB/1160289 MMWEBSDK/20260902 MicroMessenger/8.0.80.3202(0x28005042) WeChat/arm64 Weixin NetType/WIFI Language/zh_CN ABI/arm64 MiniProgramEnv/android"
+
 // Client talks to the WeChat mini-program gateway (csc-open).
 // One RSI session key per client instance, like one mini-program launch.
 type Client struct {
@@ -51,7 +53,7 @@ func (c *Client) headers(inner bool) http.Header {
 	h.Set("charset", "utf-8")
 	// The gateway WAF rejects non-WeChat clients (HTTP 405) without the
 	// mini-program UA/Referer; mirror the WeChat webview headers.
-	h.Set("User-Agent", "Mozilla/5.0 (Linux; Android 13; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/116.0.0.0 Mobile Safari/537.36 XWEB/1160289 MMWEBSDK/20260902 MicroMessenger/8.0.80.3202(0x28005042) WeChat/arm64 Weixin NetType/WIFI Language/zh_CN ABI/arm64 MiniProgramEnv/android")
+	h.Set("User-Agent", wechatUA)
 	h.Set("Referer", "https://servicewechat.com/"+appID+"/86/page-frame.html")
 	if cfg.DeviceToken != "" {
 		h.Set("deviceTokenTX", cfg.DeviceToken)
@@ -158,11 +160,7 @@ func (c *Client) refreshAccessToken() error {
 	if err != nil {
 		return err
 	}
-	h := http.Header{}
-	h.Set("content-type", "application/x-www-form-urlencoded")
-	h.Set("state", mustSM4(c.rsi, c.assocID()+signData(appClientID+strconv.FormatInt(now, 10))))
-	h.Set("v", "2.0.0")
-	h.Set("wsgwType", "mnpg")
+	h := c.oauthHeaders(now)
 	req.Header = h
 	resp, err := c.http.Do(req)
 	if err != nil {
@@ -170,9 +168,22 @@ func (c *Client) refreshAccessToken() error {
 	}
 	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	resp.Body.Close()
+	if resp.StatusCode != 200 {
+		return fmt.Errorf("authorize: HTTP %d", resp.StatusCode)
+	}
 	var outer map[string]any
 	if err := json.Unmarshal(raw, &outer); err != nil {
 		return fmt.Errorf("authorize: bad response")
+	}
+	// ph_reqsData first decrypts encryptData with the RSI session key
+	// when present; the result is the {code,data} envelope below.
+	if enc, ok := outer["encryptData"].(string); ok && enc != "" {
+		if dec, err := sm4ECBDecrypt(c.rsi, enc); err == nil {
+			var inner map[string]any
+			if json.Unmarshal(dec, &inner) == nil {
+				outer = inner
+			}
+		}
 	}
 	// JS decrypts authorize response with AOP_TOKEN as SM4 key seed.
 	var auth map[string]any
@@ -200,13 +211,17 @@ func (c *Client) refreshAccessToken() error {
 		}
 	}
 	if code == "" {
-		return fmt.Errorf("authorize: no code in response (login may have expired)")
+		return fmt.Errorf("authorize: no code in response (code=%v message=%v; login may have expired)",
+			firstNonEmpty(str(auth["code"]), str(outer["code"])),
+			firstNonEmpty(str(auth["message"]), str(outer["message"])))
 	}
 	form := url.Values{}
 	form.Set("client_id", appClientID)
 	form.Set("response_type", "code")
 	form.Set("client_secret", appClientSecret)
-	form.Set("timestamp", strconv.FormatInt(time.Now().UnixMilli(), 10))
+	// JS ph_getAccessToken reuses the authorize timestamp and headers
+	// (including state) for getMiniPGToken.
+	form.Set("timestamp", strconv.FormatInt(now, 10))
 	form.Set("grant_type", "authorization_code")
 	form.Set("code", code)
 	req2, err := http.NewRequest(http.MethodPost, c.baseURL+"/oauth2/oauth/getMiniPGToken",
@@ -214,9 +229,7 @@ func (c *Client) refreshAccessToken() error {
 	if err != nil {
 		return err
 	}
-	req2.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	req2.Header.Set("wsgwType", "mnpg")
-	req2.Header.Set("v", "2.0.0")
+	req2.Header = h.Clone()
 	resp2, err := c.http.Do(req2)
 	if err != nil {
 		return err
@@ -230,7 +243,8 @@ func (c *Client) refreshAccessToken() error {
 	data, _ := tok["data"].(map[string]any)
 	access, _ := data["access_token"].(string)
 	if access == "" {
-		return fmt.Errorf("getMiniPGToken: no access_token (code=%v)", tok["code"])
+		return fmt.Errorf("getMiniPGToken: no access_token (HTTP %d code=%v message=%v)",
+			resp2.StatusCode, tok["code"], tok["message"])
 	}
 	refresh, _ := data["refresh_token"].(string)
 	expires := int64(7200)
@@ -244,6 +258,22 @@ func (c *Client) refreshAccessToken() error {
 		}
 		c.AccessExpiry = time.Now().Unix() + expires - 120
 	})
+}
+
+// oauthHeaders mirrors ph_getAccessToken's headers. Note the state
+// encryption key is client_secret (encryptBodyData(key, data) in the
+// JS), not the RSI session key.
+func (c *Client) oauthHeaders(now int64) http.Header {
+	h := http.Header{}
+	h.Set("content-type", "application/x-www-form-urlencoded")
+	h.Set("state", mustSM4(appClientSecret,
+		c.assocID()+signData(appClientID+strconv.FormatInt(now, 10))))
+	h.Set("v", "2.0.0")
+	h.Set("wsgwType", "mnpg")
+	// Same WAF as the business gateway: needs WeChat UA/Referer.
+	h.Set("User-Agent", wechatUA)
+	h.Set("Referer", "https://servicewechat.com/"+appID+"/86/page-frame.html")
+	return h
 }
 
 func mustSM4(rsi, plain string) string {
