@@ -162,3 +162,14 @@ func TestParseRecipients(t *testing.T) {
 		t.Fatal("empty should parse to none")
 	}
 }
+
+func TestExtractTokenFromHAR(t *testing.T) {
+	har := `{"log":{"entries":[{"request":{"url":"https://csc-open.sgcc.com.cn:28086/oauth2/oauth/authorize?client_id=x&rsi=0123456789abcdef0123456789abcdef0123&timestamp=1"}}]}}`
+	tok, err := extractTokenFromHAR([]byte(har))
+	if err != nil || len(tok) != 36 {
+		t.Fatalf("tok=%q err=%v", tok, err)
+	}
+	if _, err := extractTokenFromHAR([]byte(`{"log":{"entries":[]}}`)); err == nil {
+		t.Fatal("empty HAR should error")
+	}
+}

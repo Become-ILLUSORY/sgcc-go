@@ -45,6 +45,7 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("/api/payments", s.auth(s.handlePayments))
 	mux.HandleFunc("/api/mail-test", s.auth(s.handleMailTest))
 	mux.HandleFunc("/api/settings", s.auth(s.handleSettings))
+	mux.HandleFunc("/api/import-token", s.auth(s.handleImportToken))
 	return mux
 }
 
