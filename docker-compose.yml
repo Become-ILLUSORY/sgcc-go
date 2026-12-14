@@ -1,6 +1,8 @@
 services:
   sgcc-go:
-    build: .
+    image: ghcr.io/become-illusory/sgcc-go:latest
+    # 本地构建则注释上面一行，取消下面一行
+    # build: .
     container_name: sgcc-go
     restart: unless-stopped
     ports:
