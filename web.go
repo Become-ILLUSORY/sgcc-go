@@ -1,6 +1,7 @@
 package main
 
 import (
+	"strings"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -43,6 +44,7 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("/api/sync", s.auth(s.handleSync))
 	mux.HandleFunc("/api/payments", s.auth(s.handlePayments))
 	mux.HandleFunc("/api/mail-test", s.auth(s.handleMailTest))
+	mux.HandleFunc("/api/settings", s.auth(s.handleSettings))
 	return mux
 }
 
@@ -151,7 +153,7 @@ func (s *Server) handleState(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, 200, map[string]any{
 		"setup": true, "loggedIn": cfg.AOPToken != "",
-		"phone": maskPhone(cfg.Phone), "households": sums,
+		"phone": maskPhone(cfg.Phone), "households": sums, "mailTo": cfg.MailTo,
 	})
 }
 
@@ -237,4 +239,25 @@ func (s *Server) handleMailTest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, 200, map[string]any{"ok": true})
+}
+
+func (s *Server) handleSettings(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		MailTo string `json:"mailTo"`
+	}
+	if err := readJSON(r, &in); err != nil {
+		writeJSON(w, 400, map[string]any{"error": "bad request"})
+		return
+	}
+	for _, rcpt := range parseRecipients(in.MailTo) {
+		if !strings.Contains(rcpt, "@") {
+			writeJSON(w, 400, map[string]any{"error": "收件邮箱格式不对: " + rcpt})
+			return
+		}
+	}
+	if err := s.cfg.update(func(c *Config) { c.MailTo = in.MailTo }); err != nil {
+		writeJSON(w, 500, map[string]any{"error": err.Error()})
+		return
+	}
+	writeJSON(w, 200, map[string]any{"ok": true, "recipients": parseRecipients(in.MailTo)})
 }

@@ -62,7 +62,7 @@ function renderSetup(){$('#view').innerHTML=` + "`" + `
  <label>控制台访问密码（至少6位）</label><input id="pw" type="password">
  <label>QQ邮箱</label><input id="qq" placeholder="123456@qq.com">
  <label>QQ邮箱 SMTP 授权码（QQ邮箱设置→账户→开启SMTP服务后生成）</label><input id="code">
- <label>收件邮箱（留空=发给自己）</label><input id="to">
+ <label>收件邮箱（可多个，逗号分隔；留空=发给自己）</label><input id="to" placeholder="a@qq.com, b@163.com">
  <label>余额提醒阈值（元）</label><input id="low" type="number" value="20">
  <button class="btn" onclick="doSetup()">保存并进入</button>
  <p class="note">授权码只保存在本机加密配置中。每日 06:25 同步后发送日报。</p></div>` + "`" + `}
@@ -125,12 +125,19 @@ function renderMonitor(){const s=cur();if(!s){$('#view').innerHTML='<div class="
  ${s.HasTOU?'':'<p class="note">日用电谷/峰分时接口待验证（小程序包内无此接口），图表先展示已积累的日数据；余额、月电量、交费记录不受影响。</p>'}
  </div>
  <div class="card"><h3>月用电量（近12个月）</h3>${monthlyChart(s.Monthly||[])}</div>
- <div class="card"><h3>日用电量与谷/峰分时（近30天）</h3>${dailyChart(s.Daily||[])}</div>` + "`" + `}
+ <div class="card"><h3>日用电量与谷/峰分时（近30天）</h3>${dailyChart(s.Daily||[])}</div>
+ <div class="card"><h3>日报收件人</h3>
+ <p class="note">每日 06:25 日报和提醒邮件发给这些邮箱，可多个，逗号分隔；留空只发给发件 QQ 邮箱。</p>
+ <div class="row"><input id="mailTo" style="flex:1" placeholder="a@qq.com, b@163.com" value="${state.mailTo||''}">
+ <button class="btn" onclick="saveMailTo(this)">保存</button>
+ <button class="btn ghost" onclick="mailTest(this)">测试邮件</button></div></div>` + "`" + `}
 function syncBtn(){return '<div class="card"><button class="btn" onclick="doSync(this)">立即同步</button></div>'}
 function stat(k,v,u,cls){return ` + "`" + `<div class="stat"><div class="k">${k}</div><div class="v ${cls||''}">${v} <span class="u">${u}</span></div></div>` + "`" + `}
 async function doSync(b){b.disabled=true;b.textContent='同步中…';
  try{await post('/api/sync');showErr('');state=await api('/api/state');render()}
  catch(e){showErr(e.message);b.disabled=false;b.textContent='立即同步'}}
+async function saveMailTo(b){b.disabled=true;try{const d=await post('/api/settings',{mailTo:$('#mailTo').value});
+ state.mailTo=$('#mailTo').value;alert('已保存，收件人 '+(d.recipients||[]).length+' 个')}catch(e){showErr(e.message)}b.disabled=false}
 async function mailTest(b){b.disabled=true;try{await post('/api/mail-test');alert('测试邮件已发送')}catch(e){showErr(e.message)}b.disabled=false}
 function monthlyChart(list){if(!list.length)return '<p class="note">暂无月数据，同步后自动回填近12个月。</p>';
  const W=960,H=280,P=44,maxP=Math.max(...list.map(m=>m.pq),1),maxF=Math.max(...list.map(m=>m.fee),1);

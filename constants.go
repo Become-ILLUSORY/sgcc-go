@@ -11,5 +11,6 @@ const (
 	appRedirectURL   = "/OPF_RIKJJWVI/index.html"
 	captchaSliderAID = "194612183"
 	captchaImageAID  = "190900660"
+	appID            = "wx5899bdb8721621d6"
 	apiBaseURL       = "https://csc-open.sgcc.com.cn:28086"
 )

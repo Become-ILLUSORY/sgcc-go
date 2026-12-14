@@ -146,3 +146,19 @@ func TestParseDailyTOU(t *testing.T) {
 		t.Fatalf("parse daily TOU: %+v", rows)
 	}
 }
+
+func TestParseRecipients(t *testing.T) {
+	got := parseRecipients("a@qq.com, b@163.com；a@qq.com\n c@126.com")
+	want := []string{"a@qq.com", "b@163.com", "c@126.com"}
+	if len(got) != len(want) {
+		t.Fatalf("got %v want %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("got %v want %v", got, want)
+		}
+	}
+	if len(parseRecipients("")) != 0 {
+		t.Fatal("empty should parse to none")
+	}
+}

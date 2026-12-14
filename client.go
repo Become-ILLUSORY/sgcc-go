@@ -48,6 +48,11 @@ func (c *Client) headers(inner bool) http.Header {
 	h.Set("version", "1.0")
 	h.Set("wsgwType", "mnpg")
 	h.Set("client_id", appClientID)
+	h.Set("charset", "utf-8")
+	// The gateway WAF rejects non-WeChat clients (HTTP 405) without the
+	// mini-program UA/Referer; mirror the WeChat webview headers.
+	h.Set("User-Agent", "Mozilla/5.0 (Linux; Android 13; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/116.0.0.0 Mobile Safari/537.36 XWEB/1160289 MMWEBSDK/20260902 MicroMessenger/8.0.80.3202(0x28005042) WeChat/arm64 Weixin NetType/WIFI Language/zh_CN ABI/arm64 MiniProgramEnv/android")
+	h.Set("Referer", "https://servicewechat.com/"+appID+"/86/page-frame.html")
 	if cfg.DeviceToken != "" {
 		h.Set("deviceTokenTX", cfg.DeviceToken)
 	}
@@ -88,7 +93,11 @@ func (c *Client) postEnvelope(path string, body map[string]any, inner bool) (map
 		return nil, err
 	}
 	if resp.StatusCode != 200 {
-		return nil, fmt.Errorf("%s: HTTP %d", path, resp.StatusCode)
+		snippet := strings.TrimSpace(string(raw))
+		if len(snippet) > 200 {
+			snippet = snippet[:200]
+		}
+		return nil, fmt.Errorf("%s: HTTP %d %s", path, resp.StatusCode, snippet)
 	}
 	var outer map[string]any
 	if err := json.Unmarshal(raw, &outer); err != nil {

@@ -14,11 +14,11 @@ func sendQQMail(cfg Config, subject, htmlBody string) error {
 	if cfg.QQEmail == "" || cfg.QQAuthCode == "" {
 		return fmt.Errorf("QQ邮箱未配置")
 	}
-	to := cfg.MailTo
-	if to == "" {
-		to = cfg.QQEmail
+	recipients := parseRecipients(cfg.MailTo)
+	if len(recipients) == 0 {
+		recipients = []string{cfg.QQEmail}
 	}
-	msg := buildMail(cfg.QQEmail, to, subject, htmlBody)
+	msg := buildMail(cfg.QQEmail, strings.Join(recipients, ", "), subject, htmlBody)
 	conn, err := tls.DialWithDialer(&net.Dialer{Timeout: 20 * time.Second},
 		"tcp", "smtp.qq.com:465", &tls.Config{ServerName: "smtp.qq.com"})
 	if err != nil {
@@ -36,8 +36,10 @@ func sendQQMail(cfg Config, subject, htmlBody string) error {
 	if err := client.Mail(cfg.QQEmail); err != nil {
 		return err
 	}
-	if err := client.Rcpt(to); err != nil {
-		return err
+	for _, rcpt := range recipients {
+		if err := client.Rcpt(rcpt); err != nil {
+			return fmt.Errorf("收件人 %s 被拒: %w", rcpt, err)
+		}
 	}
 	w, err := client.Data()
 	if err != nil {
@@ -117,4 +119,27 @@ func renderDailyMail(sums []HouseholdSummary, syncErr error) (string, string) {
 func htmlEscape(s string) string {
 	r := strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;", `"`, "&quot;")
 	return r.Replace(s)
+}
+
+// parseRecipients splits a recipient list on commas/semicolons/whitespace
+// (incl. Chinese punctuation), trims and dedups. Empty = sender only.
+func parseRecipients(s string) []string {
+	fields := strings.FieldsFunc(s, func(r rune) bool {
+		switch r {
+		case ',', ';', '，', '；', '、', ' ', '\t', '\n', '\r':
+			return true
+		}
+		return false
+	})
+	seen := map[string]bool{}
+	var out []string
+	for _, f := range fields {
+		f = strings.TrimSpace(f)
+		if f == "" || seen[f] {
+			continue
+		}
+		seen[f] = true
+		out = append(out, f)
+	}
+	return out
 }
