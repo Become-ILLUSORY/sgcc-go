@@ -213,38 +213,69 @@ func nativeBiz(resp map[string]any) (rc, msg string, biz map[string]any) {
 	return str(srv["resultCode"]), str(srv["resultMessage"]), biz
 }
 
-// SendSMSCodeNative: c1/f01, returns codeKey.
-func (c *Client) SendSMSCodeNative(phone string) (string, error) {
-	resp, err := c.nativeAPI("/emss-uia-center-front/member/c1/f01", map[string]any{
-		"token": "",
-		"quInfo": map[string]any{
-			"account": phone, "businessType": "silentUserLogin", "sendType": "0",
-		},
-		"uscInfo": nativeUSC("", ""),
-	}, false)
-	if err != nil {
-		return "", err
+// friendlyBizError translates gateway result codes into plain language.
+func friendlyBizError(rc, msg string) error {
+	switch rc {
+	case "0200":
+		return fmt.Errorf("发送太频繁或请求被国网拦截，请等一分钟再试")
+	case "2022", "4002":
+		return fmt.Errorf("这个手机号看起来不对，请检查后重新输入")
+	case "4003":
+		return fmt.Errorf("验证码不对或已过期，请重新获取")
 	}
-	rc, msg, biz := nativeBiz(resp)
-	if biz == nil || str(biz["codeKey"]) == "" {
+	if msg != "" {
+		return fmt.Errorf("%s", msg)
+	}
+	return fmt.Errorf("国网服务暂时不可用，请稍后再试")
+}
+
+// SendSMSCodeNative: c1/f01, returns codeKey and the businessType that
+// worked (login must reuse it). Probing with invalid numbers showed
+// businessType "silentUserLogin" is rejected with 0200 请求非法 for
+// format-valid numbers, while "login"/"thirdbind" reach normal phone
+// validation; so try "login" first and fall back to "thirdbind" on 0200
+// (0200 means nothing was sent, so no duplicate SMS risk).
+func (c *Client) SendSMSCodeNative(phone string) (string, string, error) {
+	var lastErr error
+	for _, bt := range []string{"login", "thirdbind"} {
+		resp, err := c.nativeAPI("/emss-uia-center-front/member/c1/f01", map[string]any{
+			"token": "",
+			"quInfo": map[string]any{
+				"account": phone, "businessType": bt, "sendType": "0",
+			},
+			"uscInfo": nativeUSC(c.assocID(), "127.0.0.1"),
+		}, false)
+		if err != nil {
+			return "", "", fmt.Errorf("连不上国网服务，请检查网络后重试")
+		}
+		rc, msg, biz := nativeBiz(resp)
+		if biz != nil && str(biz["codeKey"]) != "" {
+			return str(biz["codeKey"]), bt, nil
+		}
 		if msg == "" {
 			msg = str(resp["message"])
 		}
-		return "", fmt.Errorf("发送验证码失败: %s %s", rc, msg)
+		lastErr = friendlyBizError(rc, msg)
+		if rc != "0200" {
+			break
+		}
 	}
-	return str(biz["codeKey"]), nil
+	return "", "", lastErr
 }
 
 // LoginSMSNative: c2/f02. On success stores the token and tries to
 // bootstrap the mini-program data channel (InitData + OAuth); that
 // bootstrap is best-effort because token cross-channel validity is
 // only confirmable with a real account.
-func (c *Client) LoginSMSNative(phone, code, codeKey string) error {
+func (c *Client) LoginSMSNative(phone, code, codeKey, businessType string) error {
+	if businessType == "" {
+		businessType = "login"
+	}
 	resp, err := c.nativeAPI("/emss-uia-center-front/member/c2/f02", map[string]any{
 		"token": "",
 		"quInfo": map[string]any{
 			"account": phone, "code": code, "codeKey": codeKey,
-			"businessType": "silentUserLogin", "isAgree": "1",
+			"businessType": businessType, "isAgree": "1",
 			"optSys": "android", "pushId": c.assocID(),
 		},
 		"uscInfo": nativeUSC(c.assocID(), "127.0.0.1"),
@@ -261,7 +292,7 @@ func (c *Client) LoginSMSNative(phone, code, codeKey string) error {
 		if msg == "" {
 			msg = str(resp["message"])
 		}
-		return fmt.Errorf("登录失败: %s %s", rc, msg)
+		return friendlyBizError(rc, msg)
 	}
 	if err := c.cfg.update(func(cfg *Config) {
 		cfg.AOPToken = token
@@ -272,10 +303,10 @@ func (c *Client) LoginSMSNative(phone, code, codeKey string) error {
 		return err
 	}
 	if err := c.InitData(); err != nil {
-		return fmt.Errorf("登录成功但初始化用户信息失败（token 可能不互通小程序渠道）: %w", err)
+		return fmt.Errorf("登录成功，但获取户号信息失败，请点「立即同步」重试")
 	}
 	if err := c.refreshAccessToken(); err != nil {
-		return fmt.Errorf("登录成功但 OAuth token 获取失败: %w", err)
+		return fmt.Errorf("登录成功，但获取户号信息失败，请点「立即同步」重试")
 	}
 	return nil
 }

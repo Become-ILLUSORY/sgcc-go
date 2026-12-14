@@ -18,12 +18,12 @@ type Server struct {
 
 	mu       sync.Mutex
 	sessions map[string]bool
-	smsKeys  map[string]string // phone -> codeKey
+	smsKeys  map[string][2]string // phone -> {codeKey, businessType}
 }
 
 func newServer(cfg *configStore, store *Store, syncer *Syncer, client *Client) *Server {
 	return &Server{cfg: cfg, store: store, syncer: syncer, client: client,
-		sessions: map[string]bool{}, smsKeys: map[string]string{}}
+		sessions: map[string]bool{}, smsKeys: map[string][2]string{}}
 }
 
 func (s *Server) routes() http.Handler {
@@ -45,7 +45,6 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("/api/payments", s.auth(s.handlePayments))
 	mux.HandleFunc("/api/mail-test", s.auth(s.handleMailTest))
 	mux.HandleFunc("/api/settings", s.auth(s.handleSettings))
-	mux.HandleFunc("/api/import-token", s.auth(s.handleImportToken))
 	mux.HandleFunc("/api/logout", s.auth(s.handleLogout))
 	return mux
 }
@@ -95,7 +94,7 @@ func (s *Server) newSession(w http.ResponseWriter) {
 
 func (s *Server) handleSetup(w http.ResponseWriter, r *http.Request) {
 	if s.cfg.get().SetupDone {
-		writeJSON(w, 400, map[string]any{"error": "已完成初始化"})
+		writeJSON(w, 400, map[string]any{"error": "已经设置过了，直接登录即可"})
 		return
 	}
 	var in struct {
@@ -106,7 +105,7 @@ func (s *Server) handleSetup(w http.ResponseWriter, r *http.Request) {
 		LowBalance float64 `json:"lowBalance"`
 	}
 	if err := readJSON(r, &in); err != nil || len(in.Password) < 6 {
-		writeJSON(w, 400, map[string]any{"error": "访问密码至少 6 位"})
+		writeJSON(w, 400, map[string]any{"error": "请设置至少 6 位的访问密码"})
 		return
 	}
 	if in.LowBalance <= 0 {
@@ -139,7 +138,7 @@ func (s *Server) handleAccess(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !checkAccessPassword(in.Password, cfg.AccessPassHash) {
-		writeJSON(w, 401, map[string]any{"error": "密码错误"})
+		writeJSON(w, 401, map[string]any{"error": "访问密码不对，请重新输入"})
 		return
 	}
 	s.newSession(w)
@@ -171,17 +170,17 @@ func (s *Server) handleSMS(w http.ResponseWriter, r *http.Request) {
 		Phone string `json:"phone"`
 	}
 	_ = readJSON(r, &in)
-	if len(in.Phone) != 11 {
-		writeJSON(w, 400, map[string]any{"error": "请输入 11 位手机号"})
+	if len(in.Phone) != 11 || in.Phone[0] != '1' {
+		writeJSON(w, 400, map[string]any{"error": "请输入正确的 11 位手机号"})
 		return
 	}
-	codeKey, err := s.client.SendSMSCodeNative(in.Phone)
+	codeKey, bt, err := s.client.SendSMSCodeNative(in.Phone)
 	if err != nil {
 		writeJSON(w, 502, map[string]any{"error": err.Error()})
 		return
 	}
 	s.mu.Lock()
-	s.smsKeys[in.Phone] = codeKey
+	s.smsKeys[in.Phone] = [2]string{codeKey, bt}
 	s.mu.Unlock()
 	writeJSON(w, 200, map[string]any{"ok": true})
 }
@@ -193,10 +192,18 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		Risk  *RiskObj `json:"risk"`
 	}
 	_ = readJSON(r, &in)
+	if in.Code == "" {
+		writeJSON(w, 400, map[string]any{"error": "请输入短信验证码"})
+		return
+	}
 	s.mu.Lock()
-	codeKey := s.smsKeys[in.Phone]
+	kv := s.smsKeys[in.Phone]
 	s.mu.Unlock()
-	if err := s.client.LoginSMSNative(in.Phone, in.Code, codeKey); err != nil {
+	if kv[0] == "" {
+		writeJSON(w, 400, map[string]any{"error": "请先获取验证码"})
+		return
+	}
+	if err := s.client.LoginSMSNative(in.Phone, in.Code, kv[0], kv[1]); err != nil {
 		writeJSON(w, 502, map[string]any{"error": err.Error()})
 		return
 	}
@@ -242,7 +249,7 @@ func (s *Server) handleSettings(w http.ResponseWriter, r *http.Request) {
 		MailTo string `json:"mailTo"`
 	}
 	if err := readJSON(r, &in); err != nil {
-		writeJSON(w, 400, map[string]any{"error": "bad request"})
+		writeJSON(w, 400, map[string]any{"error": "保存失败，请重试"})
 		return
 	}
 	for _, rcpt := range parseRecipients(in.MailTo) {
