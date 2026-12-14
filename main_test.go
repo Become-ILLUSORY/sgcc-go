@@ -2,7 +2,6 @@ package main
 
 import (
 	"database/sql"
-	"encoding/hex"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -14,74 +13,6 @@ func TestSM3KnownVector(t *testing.T) {
 	if got := signData("abc"); got != want {
 		t.Fatalf("SM3(abc)=%s want %s", got, want)
 	}
-}
-
-func TestSM4RoundTrip(t *testing.T) {
-	rsi := randomKey(34)
-	plain := []byte(`{"quInfo":{"account":"13800000000"},"uscInfo":{"tenant":"state_grid"}}`)
-	ct, err := sm4ECBEncrypt(rsi, plain)
-	if err != nil {
-		t.Fatal(err)
-	}
-	back, err := sm4ECBDecrypt(rsi, ct)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if string(back) != string(plain) {
-		t.Fatalf("round trip mismatch: %s", back)
-	}
-	// Key is first 16 bytes of RSI: same prefix => same ciphertext.
-	ct2, _ := sm4ECBEncrypt(rsi[:16]+"AAAAAAAAAAAAAAAAAA", plain)
-	if ct != ct2 {
-		t.Fatal("SM4 key should be first 16 bytes of RSI")
-	}
-}
-
-func TestEnvelopeStructure(t *testing.T) {
-	rsi := randomKey(34)
-	env, err := buildEnvelope(rsi, []byte(`{"a":1}`))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(env.SKey) != 262 {
-		t.Fatalf("skey len=%d want 262 (04+C1C3C2 of 34-char RSI)", len(env.SKey))
-	}
-	if !strings.HasPrefix(env.SKey, "04") {
-		t.Fatal("skey must start with 04")
-	}
-	if _, err := hex.DecodeString(env.SKey); err != nil {
-		t.Fatal("skey not hex")
-	}
-	if len(env.Sign) != 64 {
-		t.Fatalf("sign len=%d want 64", len(env.Sign))
-	}
-	want := signData(env.SKey + env.Data + itoa(env.Timestamp))
-	if env.Sign != want {
-		t.Fatal("sign != SM3(skey+data+timestamp)")
-	}
-	dec, err := sm4ECBDecrypt(rsi, env.Data)
-	if err != nil || string(dec) != `{"a":1}` {
-		t.Fatalf("data decrypt: %s %v", dec, err)
-	}
-}
-
-func itoa(v int64) string {
-	if v == 0 {
-		return "0"
-	}
-	neg := v < 0
-	if neg {
-		v = -v
-	}
-	var b []byte
-	for v > 0 {
-		b = append([]byte{byte('0' + v%10)}, b...)
-		v /= 10
-	}
-	if neg {
-		b = append([]byte{'-'}, b...)
-	}
-	return string(b)
 }
 
 func TestConfigEncryptionRoundTrip(t *testing.T) {
@@ -138,17 +69,6 @@ func TestStoreAndMailRender(t *testing.T) {
 	}
 }
 
-func TestParseDailyTOU(t *testing.T) {
-	resp := map[string]any{"thirtyEleList": []any{
-		map[string]any{"day": "2026-12-13", "dayElePq": "6.75", "thisVPq": 1.2,
-			"thisNPq": 2.0, "thisPPq": 3.55, "thisTPq": 0.0},
-	}}
-	rows := parseDailyTOUResponse("001", resp)
-	if len(rows) != 1 || rows[0].Total != 6.75 || rows[0].Valley != 1.2 || rows[0].Peak != 3.55 {
-		t.Fatalf("parse daily TOU: %+v", rows)
-	}
-}
-
 func TestParseRecipients(t *testing.T) {
 	got := parseRecipients("a@qq.com, b@163.com；a@qq.com\n c@126.com")
 	want := []string{"a@qq.com", "b@163.com", "c@126.com"}
@@ -164,31 +84,6 @@ func TestParseRecipients(t *testing.T) {
 		t.Fatal("empty should parse to none")
 	}
 }
-
-func TestOAuthStateKeyIsClientSecret(t *testing.T) {
-	// JS: state = encryptBodyData(client_screct, AOP_RSI32 + sign),
-	// encryptBodyData(key, data). Regression: key was wrongly the RSI.
-	dir := t.TempDir()
-	cfg, err := openConfig(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	c := newClient(cfg)
-	now := int64(1797255044000)
-	h := c.oauthHeaders(now)
-	dec, err := sm4ECBDecrypt(appClientSecret, h.Get("state"))
-	if err != nil {
-		t.Fatalf("state not decryptable with client_secret: %v", err)
-	}
-	want := c.assocID() + signData(appClientID+"1797255044000")
-	if string(dec) != want {
-		t.Fatalf("state plaintext mismatch")
-	}
-	if h.Get("User-Agent") == "" || h.Get("Referer") == "" {
-		t.Fatal("oauth headers must carry WeChat UA/Referer (gateway WAF 405)")
-	}
-}
-
 
 func TestNativeEnvelopeRoundTrip(t *testing.T) {
 	// respKey decrypt: encrypt a 32-char hex string with the native
@@ -255,5 +150,44 @@ func TestStoreMigrationOldSchema(t *testing.T) {
 	list, err := st.households()
 	if err != nil || len(list) != 1 {
 		t.Fatalf("households=%v err=%v", list, err)
+	}
+}
+
+func TestParsePowerUserList(t *testing.T) {
+	biz := map[string]any{"powerUserList": []any{
+		map[string]any{"consNo": "001", "consNo_dst": "410001", "consName": "张三",
+			"orgNo": "4140100", "proCode": "410000", "elecTypeCode": "01",
+			"sumMoney": "92.93", "totalPq": 41.97, "consType": "1", "isDefault": "1"},
+		map[string]any{"consNo": ""},
+	}}
+	list := parsePowerUserList(biz)
+	if len(list) != 1 || list[0].ConsNo != "001" || list[0].SumMoney != 92.93 ||
+		list[0].TotalPq != 41.97 || !list[0].IsDefault || list[0].OrgNo != "4140100" {
+		t.Fatalf("parse powerUserList: %+v", list)
+	}
+	// Wrapped under userInfo.
+	wrapped := map[string]any{"userInfo": biz}
+	if got := parsePowerUserList(wrapped); len(got) != 1 {
+		t.Fatalf("wrapped parse: %+v", got)
+	}
+}
+
+func TestParsePaymentsNative(t *testing.T) {
+	biz := map[string]any{"count": float64(2), "payList": []any{
+		map[string]any{"payDate": "2026-12-01 10:00:00", "rcvAmt": "100.5", "payModeName": "支付宝"},
+		map[string]any{"payDate": "2026-11-01", "rcvAmt": 0, "totalRepAmt": 88},
+		map[string]any{"payDate": "", "rcvAmt": 1},
+	}}
+	list := parsePayments("001", biz)
+	if len(list) != 2 || list[0].PayDate != "2026-12-01" || list[0].Amount != 100.5 ||
+		list[0].Channel != "支付宝" || list[1].Amount != 88 {
+		t.Fatalf("parse payments: %+v", list)
+	}
+}
+
+func TestNativeBodyShapes(t *testing.T) {
+	b := nativeBodyB("0101051", "410000", map[string]any{"consNo": "001"})
+	if b["source"] != "SGAAP" || b["serviceCode"] != "0101051" || b["target"] != "410000" {
+		t.Fatalf("body B shape: %v", b)
 	}
 }

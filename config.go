@@ -28,14 +28,9 @@ type Config struct {
 
 	// SGCC session (hosted token; never logged)
 	Phone        string `json:"phone,omitempty"`
-	AOPToken     string `json:"aop_token,omitempty"`
-	AccessToken  string `json:"access_token,omitempty"`
-	RefreshToken string `json:"refresh_token,omitempty"`
-	AccessExpiry int64  `json:"access_expiry,omitempty"` // unix seconds
+	AOPToken     string `json:"aop_token,omitempty"` // unix seconds
 	UserID       string `json:"user_id,omitempty"`
-	OpenID       string `json:"open_id,omitempty"`
 	AssocID      string `json:"assoc_id,omitempty"` // AOP_RSI32
-	DeviceToken  string `json:"device_token,omitempty"`
 }
 
 type configStore struct {

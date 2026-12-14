@@ -31,6 +31,25 @@ h3{margin:0 0 12px;font-size:16px}
 .center{max-width:440px;margin:40px auto}
 .toast{position:fixed;left:50%;bottom:28px;transform:translateX(-50%);background:#111827;color:#fff;padding:12px 20px;border-radius:999px;font-size:14px;display:none;z-index:9;box-shadow:0 6px 20px rgba(0,0,0,.25)}
 .hint{color:var(--muted);font-size:12px;margin:-6px 0 12px;line-height:1.5}
+.chartwrap{overflow-x:auto;-webkit-overflow-scrolling:touch}
+.chartwrap svg{min-width:560px}
+.seg{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px}
+.seg button{border:1px solid var(--line);background:#fff;color:var(--muted);padding:8px 16px;border-radius:999px;cursor:pointer;font-size:14px;min-height:40px}
+.seg button.on{background:var(--teal);color:#fff;border-color:var(--teal);font-weight:600}
+@media (max-width:640px){
+ header{padding:14px 14px}header h1{font-size:17px}
+ nav{order:3;width:100%}nav button{flex:1;padding:10px 8px;min-height:44px}
+ #account{gap:6px}#accountPhone{font-size:13px}
+ #logoutBtn{padding:8px 12px!important;min-height:40px}
+ main{padding:12px 10px 40px}.card{padding:14px;border-radius:12px}
+ .grid{grid-template-columns:repeat(2,1fr);gap:10px}
+ .stat{padding:12px}.stat .v{font-size:20px}
+ .btn{min-height:46px;padding:11px 18px}
+ select,input{font-size:16px;padding:12px}
+ .row>.btn{flex:1}
+ table td,table th{padding:10px 6px;font-size:13px}
+ .center{margin:20px auto}
+}
 </style></head><body>
 <header><h1>⚡ 我的电费</h1>
 <nav id="tabs" style="display:none">
@@ -47,7 +66,7 @@ h3{margin:0 0 12px;font-size:16px}
 </main>
 <script>
 const $=s=>document.querySelector(s);
-let state=null,currentCons=null,tab='monitor',payPage=1;
+let state=null,currentCons=null,tab='monitor',payPage=1,gran='day';
 function showErr(m){const e=$('#err');e.textContent=m||'';e.style.display=m?'block':'none';if(m)e.scrollIntoView({behavior:'smooth',block:'center'})}
 let toastTimer=null;
 function toast(m){const t=$('#toast');t.textContent=m;t.style.display='block';clearTimeout(toastTimer);toastTimer=setTimeout(()=>t.style.display='none',3200)}
@@ -142,16 +161,20 @@ function renderMonitor(){const s=cur();if(!s){$('#view').innerHTML='<div class="
  ${stat('峰电量（本月）',s.HasTOU?fmt(s.PeakPq):'--','度')}
  ${stat('应交金额',payable?'¥'+fmt(sn.payable):'已交清','',payable?'red':'teal')}
  </div>
- ${s.HasTOU?'':'<p class="note">谷/峰电量暂时拿不到，不影响余额和月电量。</p>'}
+ ${s.HasTOU?'':'<p class="note">谷/峰分时电量国网原生接口不提供，暂时显示不了，不影响余额和用电量。</p>'}
  </div>
- <div class="card"><h3>月用电量（近12个月）</h3>${monthlyChart(s.Monthly||[])}</div>
- <div class="card"><h3>日用电量与谷/峰分时（近30天）</h3>${dailyChart(s.Daily||[])}</div>
+ <div class="card"><h3>用电量</h3>
+ <div class="seg">${['hour:小时','day:日','month:月','year:年'].map(x=>{const [k,t]=x.split(':');
+  return ` + "`" + `<button class="${gran===k?'on':''}" onclick="gran='${k}';render()">${t}</button>` + "`" + `}).join('')}</div>
+ <div class="chartwrap">${granChart(s)}</div>
+ <p class="note">国网原生接口只提供本月累计电量，小时/日用电量由累计值差分积累（每次同步记一个点），
+ 谷/峰分时暂时拿不到；月/年为积累汇总。同步越勤，粒度越细。</p></div>
  <div class="card"><h3>日报收件人</h3>
  <p class="note">每天早上 6:25 的电费日报发到这些邮箱，可填多个，逗号分开；留空就发给设置里的 QQ 邮箱。</p>
  <div class="row"><input id="mailTo" style="flex:1" placeholder="a@qq.com, b@163.com" value="${esc(state.mailTo||'')}">
  <button class="btn" onclick="saveMailTo(this)">保存</button>
- <button class="btn ghost" onclick="mailTest(this)">测试邮件</button></div></div>` + "`" + `}
-function stat(k,v,u,cls){return ` + "`" + `<div class="stat"><div class="k">${k}</div><div class="v ${cls||''}">${v} <span class="u">${u}</span></div></div>` + "`" + `}
+ <button class="btn ghost" onclick="mailTest(this)">测试邮件</button></div></div>` + "`" + ` + "` + "`" + `" + ` + "`" + `}
+function stat(k,v,u,cls){return ` + "`" + ` + "` + "`" + `" + ` + "`" + `<div class="stat"><div class="k">${k}</div><div class="v ${cls||''}">${v} <span class="u">${u}</span></div></div>` + "`" + ` + "` + "`" + `" + ` + "`" + `}
 async function doSync(b){const old=b.textContent;b.disabled=true;b.textContent='同步中…';
  try{await post('/api/sync');showErr('');state=await api('/api/state');render();toast('数据已更新')}
  catch(e){showErr('同步失败：'+e.message);b.disabled=false;b.textContent=old}}
@@ -160,12 +183,31 @@ async function saveMailTo(b){b.disabled=true;try{const d=await post('/api/settin
 async function doLogout(){if(!confirm('确定退出当前国网账号吗？历史数据和邮件设置会保留，下次登录后继续同步。'))return;
  try{await post('/api/logout');state=null;currentCons=null;tab='monitor';showErr('');toast('已退出登录');boot()}catch(e){showErr(e.message)}}
 async function mailTest(b){b.disabled=true;try{await post('/api/mail-test');toast('测试邮件已发送，请查收（包括垃圾箱）')}catch(e){showErr(e.message)}b.disabled=false}
+function granChart(s){
+ if(gran==='month')return monthlyChart(s.Monthly||[]);
+ if(gran==='year')return yearlyChart(s.Yearly||[]);
+ if(gran==='hour')return hourlyChart(s.Hourly||[]);
+ return dailyChart(s.Daily||[])}
+function barChart(items,label,val,unit){
+ if(!items.length)return '<p class="note">暂无数据，同步几次后这里会自动积累。</p>';
+ const W=960,H=280,P=44,max=Math.max(...items.map(val),1),bw=(W-P*2)/items.length;let out='';
+ items.forEach((d,i)=>{const x=P+i*bw+bw*0.15,w=Math.max(bw*0.7,2),h=(H-70)*val(d)/max,y=H-40-h;
+  out+=` + "`" + `<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="3" fill="#14b8a6"><title>${label(d)} ${fmt(val(d))}${unit}</title></rect>` + "`" + `;
+  if(items.length<=14||i%Math.ceil(items.length/12)===0)
+   out+=` + "`" + `<text x="${x+w/2}" y="${H-18}" font-size="11" fill="#6b7280" text-anchor="middle">${label(d)}</text>` + "`" + `});
+ return ` + "`" + `<svg viewBox="0 0 ${W} ${H}" style="width:100%">${out}</svg>` + "`" + `}
+function yearlyChart(list){return barChart(list,m=>m.ym+'年',m=>m.pq,'度')}
+function hourlyChart(list){
+ const pts=[];for(let i=1;i<list.length;i++){const d=list[i].total_pq-list[i-1].total_pq;
+  if(d>=0)pts.push({h:list[i].ts.slice(11,16),v:d})}
+ if(!pts.length)return '<p class="note">今天的小时数据还在积累：每次同步记一个点，至少同步两次后这里会显示每小时用电。</p>';
+ return barChart(pts,p=>p.h,p=>p.v,'度')}
 function monthlyChart(list){if(!list.length)return '<p class="note">暂无月数据，点「刷新数据」后会自动补齐近 12 个月。</p>';
  const W=960,H=280,P=44,maxP=Math.max(...list.map(m=>m.pq),1),maxF=Math.max(...list.map(m=>m.fee),1);
  const bw=(W-P*2)/list.length;let bars='',labels='',line='';
  list.forEach((m,i)=>{const x=P+i*bw+bw*0.2,h=(H-70)*m.pq/maxP,y=H-40-h;
-  bars+=` + "`" + `<rect x="${x}" y="${y}" width="${bw*0.6}" height="${h}" rx="4" fill="#14b8a6"><title>${m.ym} ${fmt(m.pq)}度 ¥${fmt(m.fee)}</title></rect>` + "`" + `;
-  labels+=` + "`" + `<text x="${x+bw*0.3}" y="${H-18}" font-size="11" fill="#6b7280" text-anchor="middle">${m.ym.slice(4)}月</text>` + "`" + `;
+  bars+=` + "`" + ` + "` + "`" + `" + ` + "`" + `<rect x="${x}" y="${y}" width="${bw*0.6}" height="${h}" rx="4" fill="#14b8a6"><title>${m.ym} ${fmt(m.pq)}度 ¥${fmt(m.fee)}</title></rect>` + "`" + ` + "` + "`" + `" + ` + "`" + `;
+  labels+=` + "`" + ` + "` + "`" + `" + ` + "`" + `<text x="${x+bw*0.3}" y="${H-18}" font-size="11" fill="#6b7280" text-anchor="middle">${m.ym.slice(4)}月</text>` + "`" + ` + "` + "`" + `" + ` + "`" + `;
   const ly=H-40-(H-70)*m.fee/maxF;line+=(i?'L':'M')+(x+bw*0.3)+' '+ly+' '});
  return ` + "`" + `<svg viewBox="0 0 ${W} ${H}" style="width:100%">${bars}<path d="${line}" fill="none" stroke="#f59e0b" stroke-width="2.5"/>${labels}</svg>
  <p class="note">柱：电量（度）　线：电费（元）</p>` + "`" + `}
@@ -173,10 +215,11 @@ function dailyChart(list){if(!list.length)return '<p class="note">暂无日用�
  const W=960,H=280,P=44,max=Math.max(...list.map(d=>d.total),1),bw=(W-P*2)/list.length;let out='';
  list.forEach((d,i)=>{const x=P+i*bw+bw*0.15,w=bw*0.7;let y=H-40;
   const seg=(v,c)=>{const h=(H-70)*v/max;y-=h;return ` + "`" + `<rect x="${x}" y="${y}" width="${w}" height="${h}" fill="${c}"><title>${d.date} 总${fmt(d.total)} 谷${fmt(d.valley)} 峰${fmt(d.peak)}</title></rect>` + "`" + `};
-  out+=seg(d.valley,'#38bdf8')+seg(d.flat,'#a7f3d0')+seg(d.peak,'#fb923c')+seg(d.tip,'#f43f5e');
+  const tou=d.valley+d.flat+d.peak+d.tip;
+  out+=tou>0?seg(d.valley,'#38bdf8')+seg(d.flat,'#a7f3d0')+seg(d.peak,'#fb923c')+seg(d.tip,'#f43f5e'):seg(d.total,'#14b8a6');
   if(i%5===0)out+=` + "`" + `<text x="${x+w/2}" y="${H-18}" font-size="11" fill="#6b7280" text-anchor="middle">${d.date.slice(5)}</text>` + "`" + `});
  return ` + "`" + `<svg viewBox="0 0 ${W} ${H}" style="width:100%">${out}</svg>
- <p class="note">谷（蓝）/ 平（绿）/ 峰（橙）/ 尖（红）堆叠</p>` + "`" + `}
+ <p class="note">近30天日用电量（累计差分积累）</p>` + "`" + `}
 async function renderPayments(){const s=cur();
  $('#view').innerHTML=` + "`" + `<div class="card"><div class="row" style="justify-content:space-between">
  <h3 style="margin:0">交费记录</h3>${householdSelect()}</div><div id="payList">加载中…</div>

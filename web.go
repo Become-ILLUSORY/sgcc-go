@@ -396,11 +396,7 @@ func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
 	err := s.cfg.update(func(c *Config) {
 		c.Phone = ""
 		c.AOPToken = ""
-		c.AccessToken = ""
-		c.RefreshToken = ""
-		c.AccessExpiry = 0
 		c.UserID = ""
-		c.OpenID = ""
 	})
 	if err != nil {
 		writeJSON(w, 500, map[string]any{"error": "读取数据失败，请刷新重试"})

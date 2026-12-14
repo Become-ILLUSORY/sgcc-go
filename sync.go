@@ -45,25 +45,23 @@ func (s *Syncer) syncAll(now time.Time) error {
 	if s.cfg.get().AOPToken == "" {
 		return fmt.Errorf("还没有登录国网账号，请先登录")
 	}
-	if s.cfg.get().UserID == "" {
-		_ = s.client.InitData()
-	}
-	if err := s.client.ensureAccessToken(); err != nil {
-		return err
-	}
-	households, err := s.client.ConsList()
+	infos, err := s.client.ConsListNative()
 	if err != nil {
 		return err
 	}
-	if len(households) == 0 {
+	if len(infos) == 0 {
 		return fmt.Errorf("这个账号还没有绑定户号，请先在网上国网绑定")
+	}
+	households := make([]Household, 0, len(infos))
+	for _, in := range infos {
+		households = append(households, in.Household)
 	}
 	if err := s.store.replaceHouseholds(households, now.Format("2006-01-02 15:04:05")); err != nil {
 		return fmt.Errorf("保存户号失败，请重试")
 	}
 	var errs []string
-	for _, h := range households {
-		if err := s.syncHousehold(h, now); err != nil {
+	for _, in := range infos {
+		if err := s.syncHousehold(in, now); err != nil {
 			errs = append(errs, humanError(err))
 		}
 	}
@@ -73,50 +71,86 @@ func (s *Syncer) syncAll(now time.Time) error {
 	return nil
 }
 
-func (s *Syncer) syncHousehold(h Household, now time.Time) error {
-	bal, err := s.client.Balance(h)
-	if err != nil {
-		return err
+// syncHousehold: balance/month kWh come from the household list
+// (sumMoney/totalPq), refreshed by c16/f01 when it answers; payable
+// from c20/f01; payments from c12/f01. Daily/monthly/yearly usage is
+// accumulated locally from totalPq (month-to-date cumulative) diffs —
+// the native channel has no daily/hourly/TOU API (DexSQL evidence),
+// so accumulated values are labelled source="accumulated", never
+// presented as official valley/peak data.
+func (s *Syncer) syncHousehold(in HouseholdInfo, now time.Time) error {
+	h := in.Household
+	sumMoney, totalPq, consType := in.SumMoney, in.TotalPq, in.ConsType
+	if bal, err := s.client.BalanceNative(h); err == nil && bal != nil {
+		if v := num(bal["sumMoney"]); v != 0 {
+			sumMoney = v
+		}
+		if v := num(bal["totalPq"]); v != 0 {
+			totalPq = v
+		}
+		if v := str(bal["consType"]); v != "" {
+			consType = v
+		}
 	}
 	sn := Snapshot{
 		ConsNo: h.ConsNo, Date: now.Format("2006-01-02"),
-		ConsType: str(bal["consType"]), UpdatedAt: now.Format("2006-01-02 15:04:05"),
+		ConsType: consType, TotalPq: totalPq,
+		UpdatedAt: now.Format("2006-01-02 15:04:05"),
 	}
-	// consType "1" = prepaid balance (sumMoney); "0" = payable amount.
-	sn.Balance = num(bal["sumMoney"])
-	if sn.ConsType == "0" {
-		sn.Payable = num(bal["sumMoney"])
+	// consType "1" = prepaid balance; "0" = payable amount.
+	sn.Balance = sumMoney
+	if consType == "0" {
+		sn.Payable = sumMoney
 		sn.Balance = 0
 	}
-	if bill, err := s.client.LastBill(h); err == nil && bill != nil {
-		sn.LastMonthFee = firstNum(bill, "totalAmount", "elecFee", "amount")
-		sn.LastMonthPq = firstNum(bill, "totalPq", "elecPq", "pq")
-	} else if prev, _ := s.store.latestSnapshot(h.ConsNo); prev != nil {
-		// Keep yesterday's good values instead of overwriting with 0.
+	if pay, err := s.client.ArrearageNative(h); err == nil && pay > 0 {
+		sn.Payable = pay
+	}
+	if prev, _ := s.store.latestSnapshot(h.ConsNo); prev != nil {
 		sn.LastMonthFee, sn.LastMonthPq = prev.LastMonthFee, prev.LastMonthPq
+	}
+	// Last month kWh from accumulated monthly table if present.
+	lastYM := now.AddDate(0, -1, 0).Format("200601")
+	if list, _ := s.store.monthlyList(h.ConsNo, 24); list != nil {
+		for _, m := range list {
+			if m.YM == lastYM && m.Pq > 0 {
+				sn.LastMonthPq = m.Pq
+			}
+		}
 	}
 	if err := s.store.upsertSnapshot(sn); err != nil {
 		return err
 	}
-	// Backfill 12 months of monthly bills (idempotent upserts).
-	for i := 0; i < 12; i++ {
-		ym := now.AddDate(0, -i, 0).Format("200601")
-		mb, err := s.client.MonthlyBill(h, ym)
-		if err != nil {
-			continue
+	// Current month cumulative kWh -> monthly table (fee unknown
+	// natively; keep any previously stored fee).
+	curYM := now.Format("200601")
+	fee := 0.0
+	if list, _ := s.store.monthlyList(h.ConsNo, 24); list != nil {
+		for _, m := range list {
+			if m.YM == curYM {
+				fee = m.Fee
+			}
 		}
-		fee := firstNum(mb, "totalAmount", "amount")
-		pq := firstNum(mb, "totalPq", "pq")
-		if fee == 0 && pq == 0 {
-			continue
-		}
-		_ = s.store.upsertMonthly(Monthly{ConsNo: h.ConsNo, YM: ym, Fee: fee, Pq: pq})
 	}
+	if totalPq > 0 {
+		_ = s.store.upsertMonthly(Monthly{ConsNo: h.ConsNo, YM: curYM, Fee: fee, Pq: totalPq})
+	}
+	// Daily usage = totalPq diff vs previous day's snapshot (same
+	// month only; month rollover resets cumulative).
+	if prev, _ := s.store.snapshotBefore(h.ConsNo, sn.Date); prev != nil &&
+		strings.HasPrefix(prev.Date, now.Format("2006-01")) && prev.TotalPq > 0 && totalPq >= prev.TotalPq {
+		_ = s.store.upsertDaily(DailyUsage{
+			ConsNo: h.ConsNo, Date: sn.Date, Total: totalPq - prev.TotalPq,
+			Source: "accumulated",
+		})
+	}
+	// Hourly observation point for hourly diff chart.
+	_ = s.store.upsertHourlyPoint(h.ConsNo, now.Format("2006-01-02 15:00"), totalPq)
 	// Payments: last ~1 year, paginate until count exhausted.
 	end := now.Format("2006-01-02")
 	bgn := now.AddDate(-1, 0, 0).Format("2006-01-02")
 	for page := 1; page <= 20; page++ {
-		list, count, err := s.client.PaymentsPage(h, page, bgn, end)
+		list, count, err := s.client.PaymentsNativePage(h, page, bgn, end)
 		if err != nil {
 			if page == 1 {
 				return err
@@ -127,16 +161,6 @@ func (s *Syncer) syncHousehold(h Household, now time.Time) error {
 		if len(list) == 0 || (count > 0 && page*20 >= count) {
 			break
 		}
-	}
-	// Daily TOU via web c24/f01: attempted, non-fatal if the
-	// mini-program token is not accepted there (unverified).
-	if daily, err := s.client.FetchDailyTOU(h); err == nil {
-		for _, d := range daily {
-			_ = s.store.upsertDaily(d)
-		}
-	} else {
-		s.store.logSync(now.Format("2006-01-02 15:04:05"), false,
-			sanitizeForLog("daily TOU: "+err.Error()))
 	}
 	return nil
 }
@@ -156,6 +180,8 @@ type HouseholdSummary struct {
 	Snapshot    *Snapshot    `json:"Snapshot"`
 	Monthly     []Monthly    `json:"Monthly"`
 	Daily       []DailyUsage `json:"Daily"`
+	Hourly      []HourlyPoint `json:"Hourly"`
+	Yearly      []Monthly    `json:"Yearly"` // YM holds YYYY
 	LatestPay   *Payment     `json:"LatestPay"`
 	YesterdayPq *float64     `json:"YesterdayPq"`
 	MonthPq     float64      `json:"MonthPq"`
@@ -184,6 +210,30 @@ func (s *Syncer) summaries() ([]HouseholdSummary, error) {
 		sum.Daily, _ = s.store.dailyList(h.ConsNo, 62)
 		if sum.Daily == nil {
 			sum.Daily = []DailyUsage{}
+		}
+		sum.Hourly, _ = s.store.hourlyPoints(h.ConsNo, now.Format("2006-01-02"))
+		if sum.Hourly == nil {
+			sum.Hourly = []HourlyPoint{}
+		}
+		// Yearly totals from accumulated monthly rows (all years kept).
+		if all, _ := s.store.monthlyList(h.ConsNo, 120); all != nil {
+			byYear := map[string]*Monthly{}
+			var years []string
+			for _, m := range all {
+				y := m.YM[:4]
+				if byYear[y] == nil {
+					byYear[y] = &Monthly{ConsNo: h.ConsNo, YM: y}
+					years = append(years, y)
+				}
+				byYear[y].Pq += m.Pq
+				byYear[y].Fee += m.Fee
+			}
+			for _, y := range years {
+				sum.Yearly = append(sum.Yearly, *byYear[y])
+			}
+		}
+		if sum.Yearly == nil {
+			sum.Yearly = []Monthly{}
 		}
 		sum.LatestPay, _ = s.store.latestPayment(h.ConsNo)
 		curYM := now.Format("200601")

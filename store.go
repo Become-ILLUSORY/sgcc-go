@@ -26,6 +26,7 @@ type Snapshot struct {
 	ConsType     string  `json:"cons_type"`
 	LastMonthFee float64 `json:"last_month_fee"`
 	LastMonthPq  float64 `json:"last_month_pq"`
+	TotalPq      float64 `json:"total_pq"` // month-to-date cumulative kWh
 	UpdatedAt    string  `json:"updated_at"`
 }
 
@@ -68,7 +69,7 @@ func openStore(dir string) (*Store, error) {
 			pro_no TEXT, elec_type TEXT, org_no TEXT, updated_at TEXT)`,
 		`CREATE TABLE IF NOT EXISTS snapshots(
 			cons_no TEXT, date TEXT, balance REAL, payable REAL, cons_type TEXT,
-			last_month_fee REAL, last_month_pq REAL, updated_at TEXT,
+			last_month_fee REAL, last_month_pq REAL, total_pq REAL, updated_at TEXT,
 			PRIMARY KEY(cons_no, date))`,
 		`CREATE TABLE IF NOT EXISTS monthly(
 			cons_no TEXT, ym TEXT, fee REAL, pq REAL, PRIMARY KEY(cons_no, ym))`,
@@ -78,6 +79,8 @@ func openStore(dir string) (*Store, error) {
 		`CREATE TABLE IF NOT EXISTS payments(
 			cons_no TEXT, pay_date TEXT, amount REAL, channel TEXT, raw TEXT,
 			PRIMARY KEY(cons_no, pay_date, amount, channel))`,
+		`CREATE TABLE IF NOT EXISTS hourly_points(
+			cons_no TEXT, ts TEXT, total_pq REAL, PRIMARY KEY(cons_no, ts))`,
 		`CREATE TABLE IF NOT EXISTS sync_log(
 			id INTEGER PRIMARY KEY AUTOINCREMENT, ts TEXT, ok INTEGER, message TEXT)`,
 	}
@@ -124,22 +127,22 @@ func (s *Store) households() ([]Household, error) {
 }
 
 func (s *Store) upsertSnapshot(sn Snapshot) error {
-	_, err := s.db.Exec(`INSERT INTO snapshots(cons_no,date,balance,payable,cons_type,last_month_fee,last_month_pq,updated_at) VALUES(?,?,?,?,?,?,?,?)
+	_, err := s.db.Exec(`INSERT INTO snapshots(cons_no,date,balance,payable,cons_type,last_month_fee,last_month_pq,total_pq,updated_at) VALUES(?,?,?,?,?,?,?,?,?)
 		ON CONFLICT(cons_no,date) DO UPDATE SET balance=excluded.balance,
 		payable=excluded.payable, cons_type=excluded.cons_type,
-		last_month_fee=excluded.last_month_fee, last_month_pq=excluded.last_month_pq,
+		last_month_fee=excluded.last_month_fee, last_month_pq=excluded.last_month_pq, total_pq=excluded.total_pq,
 		updated_at=excluded.updated_at`,
 		sn.ConsNo, sn.Date, sn.Balance, sn.Payable, sn.ConsType,
-		sn.LastMonthFee, sn.LastMonthPq, sn.UpdatedAt)
+		sn.LastMonthFee, sn.LastMonthPq, sn.TotalPq, sn.UpdatedAt)
 	return err
 }
 
 func (s *Store) latestSnapshot(consNo string) (*Snapshot, error) {
-	row := s.db.QueryRow(`SELECT cons_no,date,balance,payable,cons_type,last_month_fee,last_month_pq,updated_at
+	row := s.db.QueryRow(`SELECT cons_no,date,balance,payable,cons_type,last_month_fee,last_month_pq,total_pq,updated_at
 		FROM snapshots WHERE cons_no=? ORDER BY date DESC LIMIT 1`, consNo)
 	var sn Snapshot
 	err := row.Scan(&sn.ConsNo, &sn.Date, &sn.Balance, &sn.Payable, &sn.ConsType,
-		&sn.LastMonthFee, &sn.LastMonthPq, &sn.UpdatedAt)
+		&sn.LastMonthFee, &sn.LastMonthPq, &sn.TotalPq, &sn.UpdatedAt)
 	if err == sql.ErrNoRows {
 		return nil, nil
 	}
@@ -278,7 +281,7 @@ func (s *Store) logSync(ts string, ok bool, msg string) {
 func (s *Store) migrate() error {
 	cols := map[string]map[string]string{
 		"households":  {"cons_no_dst": "TEXT", "cons_name": "TEXT", "pro_no": "TEXT", "elec_type": "TEXT", "org_no": "TEXT", "updated_at": "TEXT"},
-		"snapshots":   {"balance": "REAL", "payable": "REAL", "cons_type": "TEXT", "last_month_fee": "REAL", "last_month_pq": "REAL", "updated_at": "TEXT"},
+		"snapshots":   {"balance": "REAL", "payable": "REAL", "cons_type": "TEXT", "last_month_fee": "REAL", "last_month_pq": "REAL", "total_pq": "REAL", "updated_at": "TEXT"},
 		"monthly":     {"fee": "REAL", "pq": "REAL"},
 		"daily_usage": {"total": "REAL", "valley": "REAL", "flat": "REAL", "peak": "REAL", "tip": "REAL", "source": "TEXT"},
 		"payments":    {"channel": "TEXT", "raw": "TEXT"},
@@ -341,4 +344,53 @@ func (s *Store) syncedOn(date string) bool {
 	var n int
 	err := s.db.QueryRow(`SELECT COUNT(*) FROM sync_log WHERE ts LIKE ?`, date+"%").Scan(&n)
 	return err == nil && n > 0
+}
+
+// snapshotBefore returns the latest snapshot strictly before date.
+func (s *Store) snapshotBefore(consNo, date string) (*Snapshot, error) {
+	row := s.db.QueryRow(`SELECT cons_no,date,balance,payable,cons_type,last_month_fee,last_month_pq,total_pq,updated_at
+		FROM snapshots WHERE cons_no=? AND date<? ORDER BY date DESC LIMIT 1`, consNo, date)
+	var sn Snapshot
+	err := row.Scan(&sn.ConsNo, &sn.Date, &sn.Balance, &sn.Payable, &sn.ConsType,
+		&sn.LastMonthFee, &sn.LastMonthPq, &sn.TotalPq, &sn.UpdatedAt)
+	if err == sql.ErrNoRows {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &sn, nil
+}
+
+// HourlyPoint is one cumulative-kWh observation; hourly usage is the
+// diff between consecutive points (accumulated, not an official
+// hourly API — the native channel has none, see report).
+type HourlyPoint struct {
+	ConsNo  string  `json:"cons_no"`
+	TS      string  `json:"ts"` // YYYY-MM-DD HH:00
+	TotalPq float64 `json:"total_pq"`
+}
+
+func (s *Store) upsertHourlyPoint(consNo, ts string, totalPq float64) error {
+	_, err := s.db.Exec(`INSERT INTO hourly_points(cons_no,ts,total_pq) VALUES(?,?,?)
+		ON CONFLICT(cons_no,ts) DO UPDATE SET total_pq=excluded.total_pq`, consNo, ts, totalPq)
+	return err
+}
+
+func (s *Store) hourlyPoints(consNo, day string) ([]HourlyPoint, error) {
+	rows, err := s.db.Query(`SELECT cons_no,ts,total_pq FROM hourly_points
+		WHERE cons_no=? AND ts LIKE ? ORDER BY ts`, consNo, day+"%")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []HourlyPoint{}
+	for rows.Next() {
+		var hp HourlyPoint
+		if err := rows.Scan(&hp.ConsNo, &hp.TS, &hp.TotalPq); err != nil {
+			return nil, err
+		}
+		out = append(out, hp)
+	}
+	return out, rows.Err()
 }

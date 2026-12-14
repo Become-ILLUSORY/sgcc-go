@@ -2,7 +2,6 @@ package main
 
 import (
 	"errors"
-	"fmt"
 	"net/url"
 	"strings"
 )
@@ -23,28 +22,10 @@ func stripURLError(err error) error {
 
 func isLoginExpiredCode(rc string) bool {
 	switch rc {
-	case "0201", "10010", "10002", "-200", "-201":
+	case "0201", "10010", "-200", "-201":
 		return true
 	}
 	return false
-}
-
-// checkBiz returns ErrLoginExpired or a plain-language error when the
-// upstream resultCode is present and not success. Missing code (some
-// endpoints omit srvrt) is tolerated for backward compatibility.
-func checkBiz(resp map[string]any) error {
-	rc := resultCode(resp)
-	if rc == "" || rc == "0000" {
-		return nil
-	}
-	if isLoginExpiredCode(rc) {
-		return ErrLoginExpired
-	}
-	msg := resultMessage(resp)
-	if msg != "" {
-		return fmt.Errorf("国网服务返回异常：%s", msg)
-	}
-	return fmt.Errorf("国网服务暂时不可用，请稍后再试")
 }
 
 // humanError translates internal errors for the UI. Detail stays in

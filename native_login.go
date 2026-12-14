@@ -83,6 +83,12 @@ func sm4ECBDecryptHex(key, hexCt string) ([]byte, error) {
 // nativeAPI posts one envelope to the native gateway and decrypts the
 // response. Returns the inner {code,message,data:{srvrt,bizrt}} map.
 func (c *Client) nativeAPI(path string, plain map[string]any, signHeaders bool) (map[string]any, error) {
+	return c.nativeAPIH(path, plain, signHeaders, "")
+}
+
+// nativeAPIH: headerToken, when non-empty, is sent as header "t"
+// (post-login data APIs authenticate via header t, per HeaderCommonInterceptor).
+func (c *Client) nativeAPIH(path string, plain map[string]any, signHeaders bool, headerToken string) (map[string]any, error) {
 	rsi := randomKey(34)
 	pub, err := nativePublicKey()
 	if err != nil {
@@ -114,7 +120,11 @@ func (c *Client) nativeAPI(path string, plain map[string]any, signHeaders bool) 
 	h.Set("Content-Type", "application/json")
 	h.Set("wsgwType", "android")
 	h.Set("version", "3.2.5")
-	h.Set("t", "wsgwToken")
+	if headerToken != "" {
+		h.Set("t", headerToken)
+	} else {
+		h.Set("t", "wsgwToken")
+	}
 	h.Set("UserId", "0")
 	h.Set("AppGuid", c.assocID())
 	h.Set("AppGuidNew", c.assocID())
@@ -271,10 +281,8 @@ func (c *Client) SendSMSCodeNative(phone string) (string, string, error) {
 	return "", "", lastErr
 }
 
-// LoginSMSNative: c2/f02. On success stores the token and tries to
-// bootstrap the mini-program data channel (InitData + OAuth); that
-// bootstrap is best-effort because token cross-channel validity is
-// only confirmable with a real account.
+// LoginSMSNative: c2/f02. On success stores the native token; data
+// sync uses the same native channel (native_data.go).
 func (c *Client) LoginSMSNative(phone, code, codeKey, businessType string) error {
 	if businessType == "" {
 		businessType = "login"
@@ -305,22 +313,18 @@ func (c *Client) LoginSMSNative(phone, code, codeKey, businessType string) error
 		}
 		return friendlyBizError(rc, msg)
 	}
+	userID := ""
+	if biz != nil {
+		if ui, ok := biz["userInfo"].(map[string]any); ok {
+			userID = firstNonEmpty(str(ui["userId"]), str(ui["userID"]))
+		}
+	}
 	if err := c.cfg.update(func(cfg *Config) {
 		cfg.AOPToken = token
 		cfg.Phone = phone
-		cfg.AccessToken = ""
-		cfg.RefreshToken = ""
-		cfg.AccessExpiry = 0
-		cfg.UserID = ""
-		cfg.OpenID = ""
+		cfg.UserID = userID
 	}); err != nil {
 		return fmt.Errorf("保存登录状态失败，请重试")
 	}
-	// Best-effort bootstrap: token is saved, so login counts as success
-	// even if these fail; SyncAll retries them and reports in plain
-	// language. Returning an error here would strand the user on the
-	// login page with a consumed SMS code.
-	_ = c.InitData()
-	_ = c.refreshAccessToken()
-	return nil
+return nil
 }
