@@ -67,17 +67,17 @@ h3{margin:0 0 12px;font-size:16px}
 <script>
 const $=s=>document.querySelector(s);
 let state=null,currentCons=null,tab='monitor',payPage=1,gran='day';
-function showErr(m){const e=$('#err');e.textContent=m||'';e.style.display=m?'block':'none';if(m)e.scrollIntoView({behavior:'smooth',block:'center'})}
+function showErr(m){const e=$('#err');e.textContent=m||'';e.style.display=m?'block':'none';if(m&&e.scrollIntoView)try{e.scrollIntoView({behavior:'smooth',block:'center'})}catch(_){}}
 let toastTimer=null;
 function toast(m){const t=$('#toast');t.textContent=m;t.style.display='block';clearTimeout(toastTimer);toastTimer=setTimeout(()=>t.style.display='none',3200)}
 function esc(s){return String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
-async function api(path,opts){let r;try{r=await fetch(path,opts)}catch(e){throw new Error('连不上服务，请检查网络')}
+async function api(path,opts){opts=opts||{};let r;try{r=await fetch(path,opts)}catch(e){throw new Error('连不上服务，请检查网络')}
  const d=await r.json().catch(()=>({}));
- if(r.status===401){renderAccess();throw new Error(d.error||'请先输入访问密码')}
+ if(r.status===401&&!opts.skipAuthRedirect){renderAccess();const e=new Error(d.error||'请先输入访问密码');e.auth=true;throw e}
  if(!r.ok)throw new Error(d.error||'操作失败，请稍后再试');return d}
-function post(path,body){return api(path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body||{})})}
+function post(path,body,opts){return api(path,Object.assign({method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body||{})},opts||{}))}
 async function boot(){
- try{state=await api('/api/state')}catch(e){$('#view').innerHTML='<div class="card center"><h3>暂时打不开</h3><p class="note">'+esc(e.message)+'</p><button class="btn" onclick="boot()">重试</button></div>';return}
+ try{state=await api('/api/state')}catch(e){if(e.auth)return;$('#view').innerHTML='<div class="card center"><h3>暂时打不开</h3><p class="note">'+esc(e.message)+'</p><button class="btn" onclick="boot()">重试</button></div>';return}
  if(state.setup===false){$('#tabs').style.display='none';$('#account').style.display='none';return renderSetup()}
  if(!state.loggedIn){$('#tabs').style.display='none';$('#account').style.display='none';return renderLogin()}
  $('#tabs').style.display='flex';$('#account').style.display='flex';
@@ -90,33 +90,38 @@ document.querySelectorAll('#tabs button').forEach(b=>b.onclick=()=>{
 function renderSetup(){$('#view').innerHTML=` + "`" + `
  <div class="card center"><h3>欢迎使用，先完成设置</h3>
  <p class="note">设置好后，每天早上 6:25 会把电费情况发到你的邮箱。</p>
- <label>设置一个访问密码</label><input id="pw" type="password" placeholder="至少 6 位，以后打开页面时输入">
- <label>发邮件用的 QQ 邮箱</label><input id="qq" placeholder="例如 123456@qq.com">
- <label>QQ 邮箱授权码</label><input id="code" placeholder="不是 QQ 密码，见下方说明">
+ <label>设置一个访问密码</label><input id="pw" type="password" autocomplete="new-password" placeholder="至少 6 位，以后打开页面时输入" onkeydown="if(event.key==='Enter')doSetup()">
+ <label>发邮件用的 QQ 邮箱</label><input id="qq" type="email" autocomplete="email" placeholder="例如 123456@qq.com" onkeydown="if(event.key==='Enter')doSetup()">
+ <label>QQ 邮箱授权码</label><input id="code" autocomplete="off" placeholder="不是 QQ 密码，见下方说明" onkeydown="if(event.key==='Enter')doSetup()">
  <p class="hint">在 QQ 邮箱网页版打开「设置 → 账户」，开启 SMTP 服务后会生成一串授权码，填到这里。授权码只保存在这台机器上。</p>
- <label>日报发给谁（可填多个邮箱，逗号分开）</label><input id="to" placeholder="留空就发给上面的 QQ 邮箱">
+ <label>日报发给谁（可填多个邮箱，逗号分开）</label><input id="to" placeholder="留空就发给上面的 QQ 邮箱" onkeydown="if(event.key==='Enter')doSetup()">
  <label>余额低于多少元时提醒</label><input id="low" type="number" value="20">
  <button class="btn" style="width:100%" id="setupBtn" onclick="doSetup()">保存，开始使用</button></div>` + "`" + `}
 async function doSetup(){
  if($('#pw').value.length<6)return showErr('访问密码至少要 6 位');
  if(!/^[^@\s]+@[^@\s]+$/.test($('#qq').value.trim()))return showErr('请填写正确的 QQ 邮箱');
  if(!$('#code').value.trim())return showErr('请填写 QQ 邮箱授权码（不是 QQ 密码）');
+ const badTo=$('#to').value.split(/[,，;；\s]+/).filter(x=>x&&!/^[^@\s]+@[^@\s]+$/.test(x));
+ if(badTo.length)return showErr('日报收件邮箱格式不对：'+badTo[0]);
  const b=$('#setupBtn');b.disabled=true;b.textContent='保存中…';
  try{await post('/api/setup',{password:$('#pw').value,qqEmail:$('#qq').value.trim(),
  qqAuthCode:$('#code').value.trim(),mailTo:$('#to').value.trim(),lowBalance:parseFloat($('#low').value)||20});
  showErr('');toast('设置完成');boot()}
- catch(e){showErr(e.message);b.disabled=false;b.textContent='保存，开始使用'}}
-function renderAccess(){$('#tabs').style.display='none';$('#view').innerHTML=` + "`" + `
+ catch(e){if(e.auth)return;showErr(e.message);b.disabled=false;b.textContent='保存，开始使用'}}
+function renderAccess(){$('#tabs').style.display='none';$('#account').style.display='none';showErr('');$('#view').innerHTML=` + "`" + `
  <div class="card center"><h3>请输入访问密码</h3>
- <input id="pw" type="password" placeholder="首次设置时定的密码" onkeydown="if(event.key==='Enter')doAccess()">
- <button class="btn" style="width:100%" onclick="doAccess()">进入</button></div>` + "`" + `}
-async function doAccess(){try{await post('/api/access',{password:$('#pw').value});showErr('');boot()}catch(e){showErr(e.message)}}
-function renderLogin(){$('#view').innerHTML=` + "`" + `
+ <input id="pw" type="password" autocomplete="current-password" placeholder="首次设置时定的密码" onkeydown="if(event.key==='Enter')doAccess()">
+ <button class="btn" style="width:100%" id="accessBtn" onclick="doAccess()">进入</button></div>` + "`" + `;$('#pw').focus()}
+async function doAccess(){const pw=$('#pw');if(!pw.value)return showErr('请先输入访问密码');
+ const b=$('#accessBtn');b.disabled=true;b.textContent='验证中…';
+ try{await post('/api/access',{password:pw.value},{skipAuthRedirect:true});showErr('');boot()}
+ catch(e){showErr(e.message);pw.value='';pw.focus();b.disabled=false;b.textContent='进入'}}
+function renderLogin(){$('#tabs').style.display='none';$('#account').style.display='none';$('#view').innerHTML=` + "`" + `
  <div class="card center"><h3>登录网上国网</h3>
  <p class="note">用网上国网的手机号登录，名下所有户号会自动同步。</p>
- <label>手机号</label><input id="phone" inputmode="numeric" maxlength="11" placeholder="请输入 11 位手机号">
+ <label>手机号</label><input id="phone" type="tel" autocomplete="tel" inputmode="numeric" maxlength="11" placeholder="请输入 11 位手机号" onkeydown="if(event.key==='Enter')sendSMS()">
  <label>短信验证码</label>
- <div class="row"><input id="sms" inputmode="numeric" maxlength="6" placeholder="6 位验证码" style="flex:1" onkeydown="if(event.key==='Enter')doLogin()">
+ <div class="row"><input id="sms" autocomplete="one-time-code" inputmode="numeric" maxlength="6" placeholder="6 位验证码" style="flex:1" onkeydown="if(event.key==='Enter')doLogin()">
  <button class="btn ghost" id="smsBtn" onclick="sendSMS()">获取验证码</button></div>
  <button class="btn" style="width:100%" id="loginBtn" onclick="doLogin()">登录</button>
  <p class="note">登录后不用每天重复登录；如果过期，日报邮件会提醒你。</p>
@@ -128,21 +133,21 @@ async function sendSMS(){
  try{await post('/api/sms',{phone});toast('验证码已发送，请查看短信');$('#sms').focus();
   let n=60;b.textContent=n+' 秒后重发';
   const t=setInterval(()=>{n--;if(n<=0){clearInterval(t);b.disabled=false;b.textContent='重新获取'}else b.textContent=n+' 秒后重发'},1000)}
- catch(e){showErr(e.message);b.disabled=false;b.textContent='获取验证码'}}
+ catch(e){if(e.auth)return;showErr(e.message);b.disabled=false;b.textContent='获取验证码'}}
 async function doLogin(){
  const phone=$('#phone').value.trim(),code=$('#sms').value.trim();
  if(!/^1\d{10}$/.test(phone))return showErr('请先输入正确的 11 位手机号');
- if(!code)return showErr('请先获取并输入短信验证码');
+ if(!/^\d{4,8}$/.test(code))return showErr('请先获取并输入短信验证码');
  const b=$('#loginBtn');b.disabled=true;b.textContent='登录中…';showErr('');
  try{await post('/api/login',{phone,code});
   $('#view').innerHTML='<div class="card center"><h3>登录成功</h3><p class="note">正在同步你的户号和电费数据，稍等一下…</p></div>';
   setTimeout(boot,1500)}
- catch(e){showErr(e.message);b.disabled=false;b.textContent='登录'}}
-function fmt(v,d=2){return v==null?'--':Number(v).toFixed(d)}
-function cur(){return (state.households||[]).find(h=>h.Household.cons_no===currentCons)||(state.households||[])[0]}
+ catch(e){if(e.auth)return;showErr(e.message);b.disabled=false;b.textContent='登录'}}
+function fmt(v,d=2){const n=Number(v);return v==null||!isFinite(n)?'--':n.toFixed(d)}
+function cur(){return ((state&&state.households)||[]).find(h=>h.Household.cons_no===currentCons)||(state.households||[])[0]}
 function render(){tab==='monitor'?renderMonitor():renderPayments()}
 function householdSelect(){return ` + "`" + `<select onchange="currentCons=this.value;payPage=1;render()" style="max-width:420px">
- ${(state.households||[]).map(h=>` + "`" + `<option value="${h.Household.cons_no}" ${h.Household.cons_no===currentCons?'selected':''}>
+ ${((state&&state.households)||[]).map(h=>` + "`" + `<option value="${esc(h.Household.cons_no)}" ${h.Household.cons_no===currentCons?'selected':''}>
  ${esc(h.Household.cons_name||'户号')} · ${esc(h.Household.cons_no_dst||h.Household.cons_no)}</option>` + "`" + `).join('')}</select>` + "`" + `}
 function renderMonitor(){const s=cur();if(!s){$('#view').innerHTML='<div class="card center"><h3>还没有数据</h3><p class="note">点下面的按钮，把户号和电费同步过来。</p><button class="btn" onclick="doSync(this)">立即同步</button></div>';return}
  const sn=s.Snapshot||{};const payable=sn.payable>0;
@@ -152,7 +157,7 @@ function renderMonitor(){const s=cur();if(!s){$('#view').innerHTML='<div class="
  <div><h3 style="margin:0">户号概览</h3><p class="note">数据更新于 ${sn.updated_at||'--'}</p></div>
  <div class="row">${householdSelect()}<button class="btn" onclick="doSync(this)">刷新数据</button></div></div>
  <div class="grid">
- ${stat(payable?'应交金额':'余额','¥'+fmt(payable?sn.payable:sn.balance),'',s.LowBalance?'red':'teal')}
+ ${stat('余额','¥'+fmt(sn.balance),'',s.LowBalance?'red':'teal')}
  ${stat('昨日用电',s.YesterdayPq==null?'--':fmt(s.YesterdayPq),'度')}
  ${stat('上月用电',lastMonth?fmt(lastMonth.pq):fmt(sn.last_month_pq),'度')}
  ${stat('年度用电',fmt(s.YearPq),'度')}
@@ -176,12 +181,18 @@ function renderMonitor(){const s=cur();if(!s){$('#view').innerHTML='<div class="
 function stat(k,v,u,cls){return ` + "`" + `<div class="stat"><div class="k">${k}</div><div class="v ${cls||''}">${v} <span class="u">${u}</span></div></div>` + "`" + `}
 async function doSync(b){const old=b.textContent;b.disabled=true;b.textContent='同步中…';
  try{await post('/api/sync');showErr('');state=await api('/api/state');render();toast('数据已更新')}
- catch(e){showErr('同步失败：'+e.message);b.disabled=false;b.textContent=old}}
-async function saveMailTo(b){b.disabled=true;try{const d=await post('/api/settings',{mailTo:$('#mailTo').value});
- state.mailTo=$('#mailTo').value;toast('已保存，日报将发给 '+(d.recipients||[]).length+' 个邮箱')}catch(e){showErr(e.message)}b.disabled=false}
+ catch(e){if(e.auth)return;showErr('同步失败：'+e.message);b.disabled=false;b.textContent=old}}
+async function saveMailTo(b){const old=b.textContent;b.disabled=true;b.textContent='保存中…';
+ try{const d=await post('/api/settings',{mailTo:$('#mailTo').value});
+ state.mailTo=$('#mailTo').value;showErr('');toast('已保存，日报将发给 '+(d.recipients||[]).length+' 个邮箱')}
+ catch(e){if(e.auth)return;showErr(e.message)}b.disabled=false;b.textContent=old}
 async function doLogout(){if(!confirm('确定退出当前国网账号吗？历史数据和邮件设置会保留，下次登录后继续同步。'))return;
- try{await post('/api/logout');state=null;currentCons=null;tab='monitor';showErr('');toast('已退出登录');boot()}catch(e){showErr(e.message)}}
-async function mailTest(b){b.disabled=true;try{await post('/api/mail-test');toast('测试邮件已发送，请查收（包括垃圾箱）')}catch(e){showErr(e.message)}b.disabled=false}
+ const b=$('#logoutBtn');b.disabled=true;
+ try{await post('/api/logout');state=null;currentCons=null;tab='monitor';showErr('');toast('已退出登录');boot()}
+ catch(e){if(e.auth)return;showErr(e.message);b.disabled=false}}
+async function mailTest(b){const old=b.textContent;b.disabled=true;b.textContent='发送中…';
+ try{await post('/api/mail-test');showErr('');toast('测试邮件已发送，请查收（包括垃圾箱）')}
+ catch(e){if(e.auth)return;showErr(e.message)}b.disabled=false;b.textContent=old}
 function granChart(s){
  if(gran==='month')return monthlyChart(s.Monthly||[]);
  if(gran==='year')return yearlyChart(s.Yearly||[]);
@@ -198,7 +209,7 @@ function barChart(items,label,val,unit){
 function yearlyChart(list){return barChart(list,m=>m.ym+'年',m=>m.pq,'度')}
 function hourlyChart(list){
  const pts=[];for(let i=1;i<list.length;i++){const d=list[i].total_pq-list[i-1].total_pq;
-  if(d>=0)pts.push({h:list[i].ts.slice(11,16),v:d})}
+  if(d>=0)pts.push({h:String(list[i].ts||'').slice(11,16),v:d})}
  if(!pts.length)return '<p class="note">今天的小时数据还在积累：每次同步记一个点，至少同步两次后这里会显示每小时用电。</p>';
  return barChart(pts,p=>p.h,p=>p.v,'度')}
 function monthlyChart(list){if(!list.length)return '<p class="note">暂无月数据，点「刷新数据」后会自动补齐近 12 个月。</p>';
@@ -206,7 +217,7 @@ function monthlyChart(list){if(!list.length)return '<p class="note">暂无月数
  const bw=(W-P*2)/list.length;let bars='',labels='',line='';
  list.forEach((m,i)=>{const x=P+i*bw+bw*0.2,h=(H-70)*m.pq/maxP,y=H-40-h;
   bars+=` + "`" + `<rect x="${x}" y="${y}" width="${bw*0.6}" height="${h}" rx="4" fill="#14b8a6"><title>${m.ym} ${fmt(m.pq)}度 ¥${fmt(m.fee)}</title></rect>` + "`" + `;
-  labels+=` + "`" + `<text x="${x+bw*0.3}" y="${H-18}" font-size="11" fill="#6b7280" text-anchor="middle">${m.ym.slice(4)}月</text>` + "`" + `;
+  labels+=` + "`" + `<text x="${x+bw*0.3}" y="${H-18}" font-size="11" fill="#6b7280" text-anchor="middle">${String(m.ym||'').slice(4)}月</text>` + "`" + `;
   const ly=H-40-(H-70)*m.fee/maxF;line+=(i?'L':'M')+(x+bw*0.3)+' '+ly+' '});
  return ` + "`" + `<svg viewBox="0 0 ${W} ${H}" style="width:100%">${bars}<path d="${line}" fill="none" stroke="#f59e0b" stroke-width="2.5"/>${labels}</svg>
  <p class="note">柱：电量（度）　线：电费（元）</p>` + "`" + `}
@@ -214,23 +225,24 @@ function dailyChart(list){if(!list.length)return '<p class="note">暂无日用�
  const W=960,H=280,P=44,max=Math.max(...list.map(d=>d.total),1),bw=(W-P*2)/list.length;let out='';
  list.forEach((d,i)=>{const x=P+i*bw+bw*0.15,w=bw*0.7;let y=H-40;
   const seg=(v,c)=>{const h=(H-70)*v/max;y-=h;return ` + "`" + `<rect x="${x}" y="${y}" width="${w}" height="${h}" fill="${c}"><title>${d.date} 总${fmt(d.total)} 谷${fmt(d.valley)} 峰${fmt(d.peak)}</title></rect>` + "`" + `};
-  const tou=d.valley+d.flat+d.peak+d.tip;
-  out+=tou>0?seg(d.valley,'#38bdf8')+seg(d.flat,'#a7f3d0')+seg(d.peak,'#fb923c')+seg(d.tip,'#f43f5e'):seg(d.total,'#14b8a6');
-  if(i%5===0)out+=` + "`" + `<text x="${x+w/2}" y="${H-18}" font-size="11" fill="#6b7280" text-anchor="middle">${d.date.slice(5)}</text>` + "`" + `});
+  const tou=(d.valley||0)+(d.flat||0)+(d.peak||0)+(d.tip||0);
+  out+=tou>0?seg(d.valley||0,'#38bdf8')+seg(d.flat||0,'#a7f3d0')+seg(d.peak||0,'#fb923c')+seg(d.tip||0,'#f43f5e'):seg(d.total||0,'#14b8a6');
+  if(i%5===0)out+=` + "`" + `<text x="${x+w/2}" y="${H-18}" font-size="11" fill="#6b7280" text-anchor="middle">${String(d.date||'').slice(5)}</text>` + "`" + `});
  return ` + "`" + `<svg viewBox="0 0 ${W} ${H}" style="width:100%">${out}</svg>
  <p class="note">近30天日用电量（谷/平/峰/尖）</p>` + "`" + `}
 async function renderPayments(){const s=cur();
  $('#view').innerHTML=` + "`" + `<div class="card"><div class="row" style="justify-content:space-between">
  <h3 style="margin:0">交费记录</h3>${householdSelect()}</div><div id="payList">加载中…</div>
- <div class="row" style="margin-top:12px"><button class="btn ghost" onclick="payPage=Math.max(1,payPage-1);renderPayments()">上一页</button>
+ <div class="row" style="margin-top:12px"><button class="btn ghost" id="payPrev" onclick="payPage=Math.max(1,payPage-1);renderPayments()">上一页</button>
  <span id="payInfo" class="note"></span>
- <button class="btn ghost" onclick="payPage++;renderPayments()">下一页</button></div></div>` + "`" + `;
+ <button class="btn ghost" id="payNext" onclick="payPage++;renderPayments()">下一页</button></div></div>` + "`" + `;
  if(!s){$('#payList').innerHTML='<p class="note">还没有户号数据，先到「用电概览」同步一次。</p>';return}
  try{const d=await api('/api/payments?consNo='+encodeURIComponent(s.Household.cons_no)+'&page='+payPage);
   $('#payList').innerHTML=d.list&&d.list.length?` + "`" + `<table><tr><th>交费日期</th><th>金额</th><th>渠道</th></tr>
   ${d.list.map(p=>` + "`" + `<tr><td>${esc(p.pay_date)}</td><td>¥${fmt(p.amount)}</td><td>${esc(p.channel||'--')}</td></tr>` + "`" + `).join('')}</table>` + "`" + `
    :'<p class="note">暂无交费记录。点「用电概览」里的刷新数据后，这里会显示近一年的记录。</p>';
-  $('#payInfo').textContent='第 '+d.page+' 页 · 共 '+d.total+' 条'}
- catch(e){showErr(e.message)}}
+  $('#payInfo').textContent='第 '+d.page+' 页 · 共 '+d.total+' 条';
+  $('#payPrev').disabled=d.page<=1;$('#payNext').disabled=d.page*20>=d.total}
+ catch(e){if(e.auth)return;$('#payList').innerHTML='<p class="note">交费记录没加载出来。</p>';showErr(e.message)}}
 boot();
 </script></body></html>`

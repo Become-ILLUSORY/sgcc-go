@@ -213,6 +213,29 @@ func TestIndexHTMLScriptWellFormed(t *testing.T) {
 	}
 }
 
+// Regression: a 401 renders the access-password page inside api(); every
+// caller catch must bail out on e.auth instead of overwriting that page
+// (boot showed "暂时打不开" with no password input) or stacking errors on it.
+func TestIndexHTMLAuthGuard(t *testing.T) {
+	for _, want := range []string{
+		"e.auth=true",
+		"skipAuthRedirect",
+		"catch(e){if(e.auth)return;$('#view')", // boot keeps password page
+	} {
+		if !strings.Contains(indexHTML, want) {
+			t.Fatalf("indexHTML missing auth guard %q", want)
+		}
+	}
+	// Every catch that reports an error must guard auth first; exceptions
+	// are doAccess (skipAuthRedirect, wrong password is a form error) and
+	// the fetch network-error catch inside api() itself.
+	catches := strings.Count(indexHTML, "catch(e){")
+	guards := strings.Count(indexHTML, "catch(e){if(e.auth)return;")
+	if catches-guards != 2 {
+		t.Fatalf("catches=%d auth-guards=%d, want exactly two unguarded (doAccess, fetch)", catches, guards)
+	}
+}
+
 func TestParseDailyMonthlyNative(t *testing.T) {
 	daily := parseDaily("enc", map[string]any{"sevenEleList": []any{
 		map[string]any{"day": "20261214", "dayElePq": "6.75", "thisVPq": 4.84,
