@@ -173,8 +173,8 @@ function renderMonitor(){const s=cur();if(!s){$('#view').innerHTML='<div class="
  <p class="note">每天早上 6:25 的电费日报发到这些邮箱，可填多个，逗号分开；留空就发给设置里的 QQ 邮箱。</p>
  <div class="row"><input id="mailTo" style="flex:1" placeholder="a@qq.com, b@163.com" value="${esc(state.mailTo||'')}">
  <button class="btn" onclick="saveMailTo(this)">保存</button>
- <button class="btn ghost" onclick="mailTest(this)">测试邮件</button></div></div>` + "`" + ` + "` + "`" + `" + ` + "`" + `}
-function stat(k,v,u,cls){return ` + "`" + ` + "` + "`" + `" + ` + "`" + `<div class="stat"><div class="k">${k}</div><div class="v ${cls||''}">${v} <span class="u">${u}</span></div></div>` + "`" + ` + "` + "`" + `" + ` + "`" + `}
+ <button class="btn ghost" onclick="mailTest(this)">测试邮件</button></div></div>` + "`" + `}
+function stat(k,v,u,cls){return ` + "`" + `<div class="stat"><div class="k">${k}</div><div class="v ${cls||''}">${v} <span class="u">${u}</span></div></div>` + "`" + `}
 async function doSync(b){const old=b.textContent;b.disabled=true;b.textContent='同步中…';
  try{await post('/api/sync');showErr('');state=await api('/api/state');render();toast('数据已更新')}
  catch(e){showErr('同步失败：'+e.message);b.disabled=false;b.textContent=old}}
@@ -206,8 +206,8 @@ function monthlyChart(list){if(!list.length)return '<p class="note">暂无月数
  const W=960,H=280,P=44,maxP=Math.max(...list.map(m=>m.pq),1),maxF=Math.max(...list.map(m=>m.fee),1);
  const bw=(W-P*2)/list.length;let bars='',labels='',line='';
  list.forEach((m,i)=>{const x=P+i*bw+bw*0.2,h=(H-70)*m.pq/maxP,y=H-40-h;
-  bars+=` + "`" + ` + "` + "`" + `" + ` + "`" + `<rect x="${x}" y="${y}" width="${bw*0.6}" height="${h}" rx="4" fill="#14b8a6"><title>${m.ym} ${fmt(m.pq)}度 ¥${fmt(m.fee)}</title></rect>` + "`" + ` + "` + "`" + `" + ` + "`" + `;
-  labels+=` + "`" + ` + "` + "`" + `" + ` + "`" + `<text x="${x+bw*0.3}" y="${H-18}" font-size="11" fill="#6b7280" text-anchor="middle">${m.ym.slice(4)}月</text>` + "`" + ` + "` + "`" + `" + ` + "`" + `;
+  bars+=` + "`" + `<rect x="${x}" y="${y}" width="${bw*0.6}" height="${h}" rx="4" fill="#14b8a6"><title>${m.ym} ${fmt(m.pq)}度 ¥${fmt(m.fee)}</title></rect>` + "`" + `;
+  labels+=` + "`" + `<text x="${x+bw*0.3}" y="${H-18}" font-size="11" fill="#6b7280" text-anchor="middle">${m.ym.slice(4)}月</text>` + "`" + `;
   const ly=H-40-(H-70)*m.fee/maxF;line+=(i?'L':'M')+(x+bw*0.3)+' '+ly+' '});
  return ` + "`" + `<svg viewBox="0 0 ${W} ${H}" style="width:100%">${bars}<path d="${line}" fill="none" stroke="#f59e0b" stroke-width="2.5"/>${labels}</svg>
  <p class="note">柱：电量（度）　线：电费（元）</p>` + "`" + `}

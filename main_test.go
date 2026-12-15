@@ -191,3 +191,18 @@ func TestNativeBodyShapes(t *testing.T) {
 		t.Fatalf("body B shape: %v", b)
 	}
 }
+
+func TestIndexHTMLScriptWellFormed(t *testing.T) {
+	if strings.Contains(indexHTML, "` + \"` + \"") {
+		t.Fatal("indexHTML contains broken nested backtick escape")
+	}
+	start := strings.Index(indexHTML, "<script>")
+	end := strings.LastIndex(indexHTML, "</script>")
+	if start < 0 || end <= start {
+		t.Fatal("script block missing")
+	}
+	script := indexHTML[start:end]
+	if strings.Count(script, "`")%2 != 0 {
+		t.Fatal("script template literals unbalanced")
+	}
+}
