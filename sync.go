@@ -96,8 +96,8 @@ func (s *Syncer) syncHousehold(in HouseholdInfo, now time.Time) error {
 		balErr = err
 	}
 	// Official daily usage (valley/flat/peak/tip) + month cumulative.
-	daily, dailyTotal, dailyErr := s.client.DailyNative(h, in.ConsType,
-		now.AddDate(0, 0, -31).Format("2006-01-02"), now.Format("2006-01-02"))
+	dStart, dEnd := dailyWindow(now)
+	daily, dailyTotal, dailyErr := s.client.DailyNative(h, in.ConsType, dStart, dEnd)
 	if dailyErr == nil {
 		for _, d := range daily {
 			_ = s.store.upsertDaily(d)
@@ -273,12 +273,8 @@ func (s *Syncer) summaries() ([]HouseholdSummary, error) {
 				sum.YearPq += m.Pq
 			}
 		}
-		yesterday := now.AddDate(0, 0, -1).Format("2006-01-02")
+		sum.YesterdayPq = yesterdayPq(sum.Daily, now)
 		for _, d := range sum.Daily {
-			if d.Date == yesterday {
-				v := d.Total
-				sum.YesterdayPq = &v
-			}
 			if strings.HasPrefix(d.Date, now.Format("2006-01")) {
 				sum.ValleyPq += d.Valley
 				sum.PeakPq += d.Peak
@@ -297,4 +293,31 @@ func (s *Syncer) summaries() ([]HouseholdSummary, error) {
 		out = append(out, sum)
 	}
 	return out, nil
+}
+
+// dailyWindow is the c11/f01 query window: the last 32 days including
+// today, so yesterday is always inside even across month/year bounds.
+func dailyWindow(now time.Time) (start, end string) {
+	return now.AddDate(0, 0, -31).Format("2006-01-02"), now.Format("2006-01-02")
+}
+
+// yesterdayPq picks yesterday's row from the daily list. A row whose
+// total and TOU split are both 0 means the meter data has not been
+// published yet; report nil (UI shows --) instead of a fake 0.00.
+func yesterdayPq(daily []DailyUsage, now time.Time) *float64 {
+	yesterday := now.AddDate(0, 0, -1).Format("2006-01-02")
+	for _, d := range daily {
+		if d.Date != yesterday {
+			continue
+		}
+		v := d.Total
+		if v == 0 {
+			v = d.Valley + d.Flat + d.Peak + d.Tip
+		}
+		if v == 0 {
+			return nil
+		}
+		return &v
+	}
+	return nil
 }

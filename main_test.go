@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestSM3KnownVector(t *testing.T) {
@@ -255,5 +256,42 @@ func TestParseDailyMonthlyNative(t *testing.T) {
 	if len(monthly) != 2 || monthly[0].YM != "202611" || monthly[0].Pq != 92 ||
 		monthly[1].YM != "202610" || monthly[1].Pq != 12 || monthly[1].Fee != 6 {
 		t.Fatalf("parse monthly: %+v", monthly)
+	}
+}
+
+func TestDailyWindowCrossMonth(t *testing.T) {
+	now := time.Date(2026, 12, 15, 9, 0, 0, 0, shanghai)
+	start, end := dailyWindow(now)
+	if start != "2026-11-14" || end != "2026-12-15" {
+		t.Fatalf("window %s..%s", start, end)
+	}
+	now = time.Date(2027, 1, 5, 9, 0, 0, 0, shanghai)
+	start, end = dailyWindow(now)
+	if start != "2026-12-05" || end != "2027-01-05" {
+		t.Fatalf("year window %s..%s", start, end)
+	}
+}
+
+func TestYesterdayPq(t *testing.T) {
+	now := time.Date(2026, 12, 15, 9, 0, 0, 0, shanghai)
+	// Yesterday present, total still 0 but TOU split populated.
+	daily := parseDaily("enc", map[string]any{"sevenEleList": []any{
+		map[string]any{"day": "20261213", "dayElePq": "5.00", "thisVPq": 1.0, "thisPPq": 4.0},
+		map[string]any{"day": "20261214", "dayElePq": "0", "thisVPq": 0.65,
+			"thisNPq": 2.10, "thisPPq": 3.25, "thisTPq": 0.0},
+	}})
+	v := yesterdayPq(daily, now)
+	if v == nil || *v != 6.0 {
+		t.Fatalf("yesterday = %v, want 6.0", v)
+	}
+	// Not yet published: all zero -> nil, not fake 0.00.
+	daily = parseDaily("enc", map[string]any{"sevenEleList": []any{
+		map[string]any{"day": "20261214", "dayElePq": "0"},
+	}})
+	if v := yesterdayPq(daily, now); v != nil {
+		t.Fatalf("unpublished yesterday = %v, want nil", *v)
+	}
+	if v := yesterdayPq(nil, now); v != nil {
+		t.Fatalf("empty yesterday = %v, want nil", *v)
 	}
 }

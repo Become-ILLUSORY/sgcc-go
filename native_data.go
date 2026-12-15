@@ -265,11 +265,18 @@ func parseDaily(consNo string, biz map[string]any) []DailyUsage {
 		if day == "" {
 			continue
 		}
-		out = append(out, DailyUsage{
+		d := DailyUsage{
 			ConsNo: consNo, Date: day, Total: num(m["dayElePq"]),
 			Valley: num(m["thisVPq"]), Flat: num(m["thisNPq"]),
 			Peak: num(m["thisPPq"]), Tip: num(m["thisTPq"]), Source: "api",
-		})
+		}
+		// The most recent day often arrives with dayElePq still 0
+		// while the TOU split is already populated; the split sum is
+		// the day total in that case (otherwise "yesterday" reads 0).
+		if d.Total == 0 {
+			d.Total = d.Valley + d.Flat + d.Peak + d.Tip
+		}
+		out = append(out, d)
 	}
 	return out
 }
