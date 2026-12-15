@@ -3,11 +3,11 @@ package main
 import (
 	"crypto/rand"
 	"crypto/tls"
+	"encoding/base64"
 	"encoding/hex"
 	"errors"
 	"fmt"
 	"log"
-	"mime"
 	"net"
 	"net/smtp"
 	"net/textproto"
@@ -97,8 +97,31 @@ func smtpHumanError(stage string, err error) error {
 	}
 }
 
+// encodeWord RFC2047 B-encodes a UTF-8 header value, chunked so each
+// encoded-word stays within 75 chars.
+func encodeWord(s string) string {
+	var words []string
+	var chunk []rune
+	size := 0
+	flush := func() {
+		if len(chunk) > 0 {
+			words = append(words, "=?UTF-8?B?"+base64.StdEncoding.EncodeToString([]byte(string(chunk)))+"?=")
+			chunk, size = nil, 0
+		}
+	}
+	for _, r := range s {
+		n := len(string(r))
+		if size+n > 42 {
+			flush()
+		}
+		chunk = append(chunk, r)
+		size += n
+	}
+	flush()
+	return strings.Join(words, " ")
+}
+
 func buildMail(from, to, subject, htmlBody string) string {
-	enc := mime.WordEncoder('B')
 	domain := "sgcc-go.local"
 	if i := strings.LastIndex(from, "@"); i >= 0 && i+1 < len(from) {
 		domain = from[i+1:]
@@ -106,9 +129,9 @@ func buildMail(from, to, subject, htmlBody string) string {
 	var idb [12]byte
 	_, _ = rand.Read(idb[:])
 	var b strings.Builder
-	fmt.Fprintf(&b, "From: %s <%s>\r\n", enc.Encode("UTF-8", "电费日报"), from)
+	fmt.Fprintf(&b, "From: %s <%s>\r\n", encodeWord("电费日报"), from)
 	fmt.Fprintf(&b, "To: %s\r\n", to)
-	fmt.Fprintf(&b, "Subject: %s\r\n", enc.Encode("UTF-8", subject))
+	fmt.Fprintf(&b, "Subject: %s\r\n", encodeWord(subject))
 	fmt.Fprintf(&b, "Date: %s\r\n", time.Now().In(shanghai).Format(time.RFC1123Z))
 	fmt.Fprintf(&b, "Message-ID: <%s@%s>\r\n", hex.EncodeToString(idb[:]), domain)
 	b.WriteString("MIME-Version: 1.0\r\nContent-Type: text/html; charset=UTF-8\r\n\r\n")
