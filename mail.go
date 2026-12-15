@@ -1,10 +1,16 @@
 package main
 
 import (
+	"crypto/rand"
 	"crypto/tls"
+	"encoding/hex"
+	"errors"
 	"fmt"
+	"log"
+	"mime"
 	"net"
 	"net/smtp"
+	"net/textproto"
 	"strings"
 	"time"
 )
@@ -30,35 +36,81 @@ func sendQQMail(cfg Config, subject, htmlBody string) error {
 	if err != nil {
 		return fmt.Errorf("连不上 QQ 邮箱服务器，请检查网络后重试")
 	}
-	auth := smtp.PlainAuth("", cfg.QQEmail, cfg.QQAuthCode, "smtp.qq.com")
+	return deliverMail(client, "smtp.qq.com", cfg, recipients, msg)
+}
+
+// deliverMail runs AUTH/MAIL/RCPT/DATA on an established SMTP client.
+// Split out so tests can drive it against a mock SMTP server.
+func deliverMail(client *smtp.Client, host string, cfg Config, recipients []string, msg string) error {
+	auth := smtp.PlainAuth("", cfg.QQEmail, cfg.QQAuthCode, host)
 	if err := client.Auth(auth); err != nil {
-		return fmt.Errorf("QQ 邮箱登录失败，请检查邮箱和授权码是否正确")
+		return smtpHumanError("auth", err)
 	}
 	if err := client.Mail(cfg.QQEmail); err != nil {
-		return fmt.Errorf("邮件发送失败，请检查 QQ 邮箱设置")
+		return smtpHumanError("mail", err)
 	}
 	for _, rcpt := range recipients {
 		if err := client.Rcpt(rcpt); err != nil {
-			return fmt.Errorf("收件邮箱 %s 被拒，请检查地址是否正确", rcpt)
+			return smtpHumanError("rcpt", err)
 		}
 	}
 	w, err := client.Data()
 	if err != nil {
-		return fmt.Errorf("邮件发送失败，请稍后再试")
+		return smtpHumanError("data", err)
 	}
 	if _, err := w.Write([]byte(msg)); err != nil {
-		return fmt.Errorf("邮件发送失败，请稍后再试")
+		return smtpHumanError("write", err)
 	}
 	if err := w.Close(); err != nil {
-		return fmt.Errorf("邮件发送失败，请稍后再试")
+		return smtpHumanError("close", err)
 	}
 	_ = client.Quit()
 	return nil
 }
 
+// smtpHumanError maps an SMTP failure to an actionable Chinese message.
+// Only the numeric status code is logged; server text may echo addresses.
+func smtpHumanError(stage string, err error) error {
+	code := 0
+	var te *textproto.Error
+	if errors.As(err, &te) {
+		code = te.Code
+	}
+	log.Printf("mail send failed stage=%s smtp_code=%d", stage, code)
+	switch {
+	case code == 535 || code == 534:
+		return fmt.Errorf("QQ 邮箱登录失败，请检查邮箱和授权码是否正确")
+	case code == 421 || code == 450 || code == 451 || code == 452 || code == 454:
+		return fmt.Errorf("QQ 邮箱暂时限制发送（可能发得太频繁），稍等几分钟再试")
+	case code == 550 || code == 551 || code == 553:
+		return fmt.Errorf("收件邮箱被拒，请检查收件地址是否正确")
+	case code == 554:
+		return fmt.Errorf("邮件被 QQ 邮箱拦截（内容或频率触发限制），稍等几分钟再试；日报不受影响")
+	case code >= 400 && code < 500:
+		return fmt.Errorf("QQ 邮箱暂时无法发送（错误码 %d），稍等几分钟再试", code)
+	case code >= 500:
+		return fmt.Errorf("QQ 邮箱拒绝发送（错误码 %d），请检查邮箱设置和收件地址", code)
+	case stage == "auth":
+		return fmt.Errorf("QQ 邮箱登录失败，请检查邮箱和授权码是否正确")
+	default:
+		return fmt.Errorf("邮件发送中断，请检查网络后重试")
+	}
+}
+
 func buildMail(from, to, subject, htmlBody string) string {
+	enc := mime.WordEncoder('B')
+	domain := "sgcc-go.local"
+	if i := strings.LastIndex(from, "@"); i >= 0 && i+1 < len(from) {
+		domain = from[i+1:]
+	}
+	var idb [12]byte
+	_, _ = rand.Read(idb[:])
 	var b strings.Builder
-	fmt.Fprintf(&b, "From: %s\r\nTo: %s\r\nSubject: %s\r\n", from, to, subject)
+	fmt.Fprintf(&b, "From: %s <%s>\r\n", enc.Encode("UTF-8", "电费日报"), from)
+	fmt.Fprintf(&b, "To: %s\r\n", to)
+	fmt.Fprintf(&b, "Subject: %s\r\n", enc.Encode("UTF-8", subject))
+	fmt.Fprintf(&b, "Date: %s\r\n", time.Now().In(shanghai).Format(time.RFC1123Z))
+	fmt.Fprintf(&b, "Message-ID: <%s@%s>\r\n", hex.EncodeToString(idb[:]), domain)
 	b.WriteString("MIME-Version: 1.0\r\nContent-Type: text/html; charset=UTF-8\r\n\r\n")
 	b.WriteString(htmlBody)
 	return b.String()

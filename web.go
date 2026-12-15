@@ -361,7 +361,7 @@ func (s *Server) handlePayments(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleMailTest(w http.ResponseWriter, r *http.Request) {
 	sums, _ := s.syncer.summaries()
 	subject, body := renderDailyMail(sums, nil)
-	if err := sendQQMail(s.cfg.get(), ""+subject, body); err != nil {
+	if err := sendQQMail(s.cfg.get(), subject+"（测试）", body); err != nil {
 		writeJSON(w, 502, map[string]any{"error": humanError(err)})
 		return
 	}
