@@ -82,6 +82,9 @@ func renderDailyMail(sums []HouseholdSummary, syncErr error) (string, string) {
 	if syncErr != nil {
 		fmt.Fprintf(&b, `<p style="background:#fef2f2;border:1px solid #fecaca;padding:12px;border-radius:8px;color:#b91c1c">今日同步失败：%s<br>如提示登录过期，请打开控制台重新登录。</p>`, htmlEscape(humanError(syncErr)))
 	}
+	row := func(label, value string) {
+		fmt.Fprintf(&b, `<div style="display:flex;justify-content:space-between;gap:12px;padding:8px 0;border-top:1px solid #f3f4f6"><span style="color:#6b7280;font-size:14px">%s</span><span style="font-size:15px;text-align:right">%s</span></div>`, label, value)
+	}
 	for _, s := range sums {
 		name := s.Household.ConsName
 		if name == "" {
@@ -92,25 +95,39 @@ func renderDailyMail(sums []HouseholdSummary, syncErr error) (string, string) {
 			htmlEscape(name), htmlEscape(s.Household.ConsNoDst))
 		if s.Snapshot != nil {
 			if s.Snapshot.Payable > 0 {
-				fmt.Fprintf(&b, `<p style="color:#b91c1c;font-size:20px;margin:8px 0">应交金额 ¥%.2f</p>`, s.Snapshot.Payable)
+				fmt.Fprintf(&b, `<p style="color:#b91c1c;font-size:22px;font-weight:700;margin:10px 0 4px">应交金额 ¥%.2f</p><p style="color:#b91c1c;margin:0 0 6px;font-size:14px">请尽快交费，避免停电。</p>`, s.Snapshot.Payable)
 			} else {
 				color := "#0f766e"
 				if s.LowBalance {
 					color = "#b91c1c"
 				}
-				fmt.Fprintf(&b, `<p style="color:%s;font-size:20px;margin:8px 0">余额 ¥%.2f%s</p>`,
-					color, s.Snapshot.Balance, map[bool]string{true: "（余额偏低）", false: ""}[s.LowBalance])
+				fmt.Fprintf(&b, `<p style="color:%s;font-size:22px;font-weight:700;margin:10px 0 4px">余额 ¥%.2f</p>`, color, s.Snapshot.Balance)
+				if s.LowBalance {
+					b.WriteString(`<p style="color:#b91c1c;margin:0 0 6px;font-size:14px">余额偏低，记得及时充值。</p>`)
+				}
 			}
-			fmt.Fprintf(&b, `<p style="margin:4px 0;color:#374151">上期电费 ¥%.2f · 上期电量 %.2f 度</p>`,
-				s.Snapshot.LastMonthFee, s.Snapshot.LastMonthPq)
 		}
-		if s.YesterdayPq != nil {
-			fmt.Fprintf(&b, `<p style="margin:4px 0;color:#374151">昨日用电 %.2f 度</p>`, *s.YesterdayPq)
+		if s.Yesterday != nil {
+			y := s.Yesterday
+			row("昨日用电", fmt.Sprintf("<b>%.2f 度</b>", y.Total))
+			if y.Valley+y.Flat+y.Peak+y.Tip > 0 {
+				row("昨日分时", fmt.Sprintf("谷 %.2f · 平 %.2f · 峰 %.2f · 尖 %.2f 度",
+					y.Valley, y.Flat, y.Peak, y.Tip))
+			}
+		} else {
+			row("昨日用电", "数据还没出")
 		}
-		fmt.Fprintf(&b, `<p style="margin:4px 0;color:#374151">本月用电 %.2f 度 · 今年累计 %.2f 度</p>`, s.MonthPq, s.YearPq)
+		monthVal := fmt.Sprintf("<b>%.2f 度</b>", s.MonthPq)
+		if s.MonthFeeEst > 0 {
+			monthVal += fmt.Sprintf(" · 预估电费约 ¥%.2f", s.MonthFeeEst)
+		}
+		row("本月用电", monthVal)
+		if s.LastMonthPq > 0 || s.LastMonthFee > 0 {
+			row("上月用电", fmt.Sprintf("%.2f 度 · 电费 ¥%.2f", s.LastMonthPq, s.LastMonthFee))
+		}
+		row("今年累计", fmt.Sprintf("%.2f 度", s.YearPq))
 		if s.LatestPay != nil {
-			fmt.Fprintf(&b, `<p style="margin:4px 0;color:#6b7280">最近交费：%s ¥%.2f</p>`,
-				htmlEscape(s.LatestPay.PayDate), s.LatestPay.Amount)
+			row("最近交费", fmt.Sprintf("%s · ¥%.2f", htmlEscape(s.LatestPay.PayDate), s.LatestPay.Amount))
 		}
 		b.WriteString(`</div>`)
 	}

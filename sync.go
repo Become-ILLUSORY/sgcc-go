@@ -130,8 +130,13 @@ func (s *Syncer) syncHousehold(in HouseholdInfo, now time.Time) error {
 	lastYM := now.AddDate(0, -1, 0).Format("200601")
 	if list, _ := s.store.monthlyList(h.ConsNo, 24); list != nil {
 		for _, m := range list {
-			if m.YM == lastYM && m.Pq > 0 {
-				sn.LastMonthPq = m.Pq
+			if m.YM == lastYM {
+				if m.Pq > 0 {
+					sn.LastMonthPq = m.Pq
+				}
+				if m.Fee > 0 {
+					sn.LastMonthFee = m.Fee
+				}
 			}
 		}
 	}
@@ -203,20 +208,24 @@ func firstNum(m map[string]any, keys ...string) float64 {
 
 // HouseholdSummary is what UI + mail render.
 type HouseholdSummary struct {
-	Household   Household     `json:"Household"`
-	Snapshot    *Snapshot     `json:"Snapshot"`
-	Monthly     []Monthly     `json:"Monthly"`
-	Daily       []DailyUsage  `json:"Daily"`
-	Hourly      []HourlyPoint `json:"Hourly"`
-	Yearly      []Monthly     `json:"Yearly"` // YM holds YYYY
-	LatestPay   *Payment      `json:"LatestPay"`
-	YesterdayPq *float64      `json:"YesterdayPq"`
-	MonthPq     float64       `json:"MonthPq"`
-	YearPq      float64       `json:"YearPq"`
-	ValleyPq    float64       `json:"ValleyPq"`
-	PeakPq      float64       `json:"PeakPq"`
-	HasTOU      bool          `json:"HasTOU"`
-	LowBalance  bool          `json:"LowBalance"`
+	Household    Household     `json:"Household"`
+	Snapshot     *Snapshot     `json:"Snapshot"`
+	Monthly      []Monthly     `json:"Monthly"`
+	Daily        []DailyUsage  `json:"Daily"`
+	Hourly       []HourlyPoint `json:"Hourly"`
+	Yearly       []Monthly     `json:"Yearly"` // YM holds YYYY
+	LatestPay    *Payment      `json:"LatestPay"`
+	YesterdayPq  *float64      `json:"YesterdayPq"`
+	Yesterday    *DailyUsage   `json:"Yesterday"`
+	LastMonthPq  float64       `json:"LastMonthPq"`
+	LastMonthFee float64       `json:"LastMonthFee"`
+	MonthFeeEst  float64       `json:"MonthFeeEst"`
+	MonthPq      float64       `json:"MonthPq"`
+	YearPq       float64       `json:"YearPq"`
+	ValleyPq     float64       `json:"ValleyPq"`
+	PeakPq       float64       `json:"PeakPq"`
+	HasTOU       bool          `json:"HasTOU"`
+	LowBalance   bool          `json:"LowBalance"`
 }
 
 func (s *Syncer) summaries() ([]HouseholdSummary, error) {
@@ -274,6 +283,15 @@ func (s *Syncer) summaries() ([]HouseholdSummary, error) {
 			}
 		}
 		sum.YesterdayPq = yesterdayPq(sum.Daily, now)
+		sum.Yesterday = yesterdayRow(sum.Daily, now)
+		if lm := lastMonthBill(sum.Monthly, now); lm != nil {
+			sum.LastMonthPq, sum.LastMonthFee = lm.Pq, lm.Fee
+		} else if sum.Snapshot != nil {
+			sum.LastMonthPq, sum.LastMonthFee = sum.Snapshot.LastMonthPq, sum.Snapshot.LastMonthFee
+		}
+		if sum.LastMonthPq > 0 && sum.LastMonthFee > 0 && sum.MonthPq > 0 {
+			sum.MonthFeeEst = sum.MonthPq * sum.LastMonthFee / sum.LastMonthPq
+		}
 		for _, d := range sum.Daily {
 			if strings.HasPrefix(d.Date, now.Format("2006-01")) {
 				sum.ValleyPq += d.Valley
@@ -305,19 +323,40 @@ func dailyWindow(now time.Time) (start, end string) {
 // total and TOU split are both 0 means the meter data has not been
 // published yet; report nil (UI shows --) instead of a fake 0.00.
 func yesterdayPq(daily []DailyUsage, now time.Time) *float64 {
+	if row := yesterdayRow(daily, now); row != nil {
+		return &row.Total
+	}
+	return nil
+}
+
+// yesterdayRow returns yesterday's daily row with Total filled from
+// the TOU split when dayElePq is still 0; nil when unpublished.
+func yesterdayRow(daily []DailyUsage, now time.Time) *DailyUsage {
 	yesterday := now.AddDate(0, 0, -1).Format("2006-01-02")
 	for _, d := range daily {
 		if d.Date != yesterday {
 			continue
 		}
-		v := d.Total
-		if v == 0 {
-			v = d.Valley + d.Flat + d.Peak + d.Tip
+		if d.Total == 0 {
+			d.Total = d.Valley + d.Flat + d.Peak + d.Tip
 		}
-		if v == 0 {
+		if d.Total == 0 {
 			return nil
 		}
-		return &v
+		row := d
+		return &row
+	}
+	return nil
+}
+
+// lastMonthBill picks last month's settled bill from the monthly list.
+func lastMonthBill(monthly []Monthly, now time.Time) *Monthly {
+	lastYM := now.AddDate(0, -1, 0).Format("200601")
+	for _, m := range monthly {
+		if m.YM == lastYM && (m.Pq > 0 || m.Fee > 0) {
+			row := m
+			return &row
+		}
 	}
 	return nil
 }

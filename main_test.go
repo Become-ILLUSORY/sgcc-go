@@ -295,3 +295,60 @@ func TestYesterdayPq(t *testing.T) {
 		t.Fatalf("empty yesterday = %v, want nil", *v)
 	}
 }
+
+func TestRenderDailyMailValues(t *testing.T) {
+	now := time.Date(2026, 12, 15, 6, 25, 0, 0, shanghai)
+	monthly := []Monthly{
+		{YM: "202611", Pq: 92, Fee: 51.20},
+		{YM: "202612", Pq: 107.94, Fee: 0},
+	}
+	lm := lastMonthBill(monthly, now)
+	if lm == nil || lm.Pq != 92 || lm.Fee != 51.20 {
+		t.Fatalf("lastMonthBill = %+v", lm)
+	}
+	y := yesterdayRow([]DailyUsage{
+		{Date: "2026-12-14", Total: 0, Valley: 0.65, Flat: 2.10, Peak: 3.25},
+	}, now)
+	if y == nil || y.Total != 6.0 {
+		t.Fatalf("yesterdayRow = %+v", y)
+	}
+	sums := []HouseholdSummary{{
+		Household:    Household{ConsName: "测试户", ConsNoDst: "4100000000001"},
+		Snapshot:     &Snapshot{Balance: 89.01, ConsType: "1"},
+		Yesterday:    y,
+		YesterdayPq:  &y.Total,
+		MonthPq:      107.94,
+		MonthFeeEst:  107.94 * 51.20 / 92,
+		LastMonthPq:  lm.Pq,
+		LastMonthFee: lm.Fee,
+		YearPq:       1751.94,
+		LatestPay:    &Payment{PayDate: "2026-12-01", Amount: 100},
+	}}
+	subject, body := renderDailyMail(sums, nil)
+	for _, want := range []string{
+		"余额 ¥89.01", "昨日用电", "6.00 度",
+		"谷 0.65", "平 2.10", "峰 3.25",
+		"本月用电", "107.94 度", "预估电费约 ¥60.07",
+		"上月用电", "92.00 度", "电费 ¥51.20",
+		"今年累计", "1751.94 度", "最近交费",
+	} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("mail missing %q\n%s", want, body)
+		}
+	}
+	for _, bad := range []string{"上期电费 ¥0.00", "昨日用电 0.00", "0.00 度 · 电费"} {
+		if strings.Contains(body, bad) {
+			t.Fatalf("mail contains fake zero %q", bad)
+		}
+	}
+	if !strings.Contains(subject, "电费日报") {
+		t.Fatalf("subject %q", subject)
+	}
+	// Low balance + payable wording.
+	sums[0].LowBalance = true
+	sums[0].Snapshot.Balance = 3.5
+	_, body = renderDailyMail(sums, nil)
+	if !strings.Contains(body, "余额偏低") {
+		t.Fatal("low balance warning missing")
+	}
+}
