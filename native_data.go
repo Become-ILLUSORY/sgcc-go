@@ -11,9 +11,20 @@ package main
 //     {serviceCode:"0101051",source:"SGAAP",target:proCode,data:{...}}.
 //   - Arrearage: emss-bia-bill-front/member/c20/f01, serviceCode
 //     "0101294", same skeleton.
-//   - Balance refresh: emss-bia-balance-front/member/c16/f01 request
-//     construction is native in the APK; we attempt the SGAAP skeleton
-//     and fall back to powerUserList values on any failure.
+//   - Balance: emss-bia-balance-front/member/c16/f01, serviceCode
+//     "0101143", source "app" (request construction is native in the
+//     APK; shape cross-checked against the open-source hass-state-grid
+//     native client). powerUserList itself carries empty
+//     sumMoney/totalPq — the home-card values come from c16.
+//   - Daily usage: emss-bia-bill-front/member/c11/f01 (sevenEleList,
+//     dayElePq/thisVPq/thisNPq/thisPPq/thisTPq, totalPq month
+//     cumulative); monthly bills: c51/f04 (list/mothEleList).
+//     Both serviceCode "BCP_000026", source "app", and expect the
+//     plain consNo_dst as consNo (encrypted consNo is rejected).
+//   - Sensitive fields: consNo/consName are encrypted tokens
+//     ("99:<hex>:02:osg-uc:...:001"); the *_dst twins are the plain
+//     display values. Business B-skeleton calls pass encrypted
+//     consNo + plain consNoSrc=consNo_dst (official PaymentRecordModel).
 // Auth: header t = native token (HeaderCommonInterceptor). Fake-token
 // probing showed the gateway checks auth before body structure and
 // replies "您的登录状态已失效,请重新登录" for invalid tokens on all
@@ -106,19 +117,21 @@ func parsePowerUserList(biz map[string]any) []HouseholdInfo {
 		if m == nil || str(m["consNo"]) == "" {
 			continue
 		}
-		pro := firstNonEmpty(str(m["proCode"]), str(m["provinceId"]), str(m["proNo"]))
+		pro := firstNonEmpty(str(m["proNo"]), str(m["provinceId"]), str(m["proCode"]))
+		elecType := firstNonEmpty(str(m["elecType"]), str(m["constType"]), str(m["elecTypeCode"]))
 		out = append(out, HouseholdInfo{
 			Household: Household{
-				ConsNo:    str(m["consNo"]),
-				ConsNoDst: firstNonEmpty(str(m["consNo_dst"]), str(m["consNoDst"]), str(m["consNoSrc"])),
-				ConsName:  firstNonEmpty(str(m["consName"]), str(m["consName_dst"])),
-				ProNo:     pro,
-				ElecType:  str(m["elecTypeCode"]),
-				OrgNo:     firstNonEmpty(str(m["orgNo"]), pro),
+				ConsNo:    firstNonEmpty(str(m["powerUserNo"]), str(m["consNo"])),
+				ConsNoDst: firstNonEmpty(str(m["consNo_dst"]), str(m["powerUserNo_dst"]), str(m["consNoDst"]), str(m["consNoSrc"])),
+				// consName is an encrypted token; consName_dst is plain.
+				ConsName: firstNonEmpty(str(m["consName_dst"]), plainName(str(m["consName"]))),
+				ProNo:    pro,
+				ElecType: elecType,
+				OrgNo:    firstNonEmpty(str(m["orgNo"]), pro),
 			},
 			SumMoney:  num(m["sumMoney"]),
 			TotalPq:   num(m["totalPq"]),
-			ConsType:  str(m["consType"]),
+			ConsType:  dailyConsType(elecType, pro),
 			IsDefault: str(m["isDefault"]) == "1" || str(m["isDefault"]) == "true",
 		})
 	}
@@ -154,18 +167,54 @@ func (c *Client) biaData(h Household) map[string]any {
 	}
 }
 
-// BalanceNative attempts c16/f01 refresh; caller falls back to
-// household-list values on error (request shape is native in APK).
+// plainName returns s unless it looks like an encrypted sensitive
+// field token ("99:<hex>:02:osg-uc:...:00N").
+func plainName(s string) string {
+	if strings.Contains(s, ":osg-") || strings.HasPrefix(s, "99:") {
+		return ""
+	}
+	return s
+}
+
+// dailyConsType: history endpoints want "02" for high-voltage
+// (elecType 04, or 02 in Beijing 11102), else "01".
+func dailyConsType(elecType, proNo string) string {
+	if elecType == "04" || (elecType == "02" && proNo == "11102") {
+		return "02"
+	}
+	return "01"
+}
+
+func checkRtnCode(biz map[string]any) error {
+	code := firstNonEmpty(str(biz["rtnCode"]), str(biz["returnCode"]))
+	if code != "" && code != "0" && code != "1" && code != "0000" && code != "000000" {
+		msg := firstNonEmpty(str(biz["rtnMsg"]), str(biz["returnMsg"]))
+		return friendlyBizError(code, msg)
+	}
+	return nil
+}
+
+// BalanceNative: c16/f01 home-card balance (serviceCode 0101143).
+// Returns the first list element (sumMoney/totalPq/consType/...).
 func (c *Client) BalanceNative(h Household) (map[string]any, error) {
-	data := c.biaData(h)
-	data["serialNo"] = c.assocID()
-	data["list"] = []any{map[string]any{
-		"proCode": h.ProNo, "consNo": h.ConsNo, "orgNo": h.OrgNo,
-		"consNoSrc": firstNonEmpty(h.ConsNoDst, h.ConsNo),
-	}}
+	cfg := c.cfg.get()
+	data := map[string]any{
+		"srvCode": "", "serialNo": "", "channelCode": "0902",
+		"funcCode": "A1007200", "acctId": cfg.UserID,
+		"userName": "acctid01", "promotType": "1", "promotCode": "1",
+		"userAccountId": cfg.UserID,
+		"list": []any{map[string]any{
+			"consNoSrc": firstNonEmpty(h.ConsNoDst, h.ConsNo),
+			"proCode":   h.ProNo, "sceneType": h.ElecType,
+			"consNo": h.ConsNo, "orgNo": h.OrgNo,
+		}},
+	}
 	biz, err := c.nativeCall("/emss-bia-balance-front/member/c16/f01",
-		nativeBodyB("0101798", h.ProNo, data))
+		map[string]any{"serviceCode": "0101143", "source": "app", "target": h.ProNo, "data": data})
 	if err != nil {
+		return nil, err
+	}
+	if err := checkRtnCode(biz); err != nil {
 		return nil, err
 	}
 	if list := findList(biz, "list"); len(list) > 0 {
@@ -173,7 +222,115 @@ func (c *Client) BalanceNative(h Household) (map[string]any, error) {
 			return m, nil
 		}
 	}
-	return biz, nil
+	return nil, fmt.Errorf("余额查询没有返回数据")
+}
+
+// DailyNative: c11/f01 daily usage incl. valley/flat/peak/tip and
+// month-to-date totalPq. History endpoints expect plain consNo_dst.
+func (c *Client) DailyNative(h Household, consType, start, end string) ([]DailyUsage, float64, error) {
+	src := firstNonEmpty(h.ConsNoDst, h.ConsNo)
+	data := map[string]any{
+		"acctId": "acctid01", "channelCode": "SGAPP",
+		"consNo": src, "consNosrc": src,
+		"startTime": start, "endTime": end, "consType": consType,
+		"funcCode": "ALIPAY_01", "orgNo": h.OrgNo, "proCode": h.ProNo,
+		"promotCode": "1", "promotType": "1", "serialNo": "", "srvCode": "",
+		"userName": "acctid01",
+	}
+	biz, err := c.nativeCall("/emss-bia-bill-front/member/c11/f01",
+		map[string]any{"serviceCode": "BCP_000026", "source": "app", "target": h.ProNo, "data": data})
+	if err != nil {
+		return nil, 0, err
+	}
+	if err := checkRtnCode(biz); err != nil {
+		return nil, 0, err
+	}
+	return parseDaily(h.ConsNo, biz), num(biz["totalPq"]), nil
+}
+
+func parseDaily(consNo string, biz map[string]any) []DailyUsage {
+	var out []DailyUsage
+	for _, item := range findList(biz, "sevenEleList") {
+		m, _ := item.(map[string]any)
+		if m == nil {
+			continue
+		}
+		day := str(m["day"])
+		if len(day) == 8 {
+			day = day[:4] + "-" + day[4:6] + "-" + day[6:]
+		}
+		if len(day) > 10 {
+			day = day[:10]
+		}
+		if day == "" {
+			continue
+		}
+		out = append(out, DailyUsage{
+			ConsNo: consNo, Date: day, Total: num(m["dayElePq"]),
+			Valley: num(m["thisVPq"]), Flat: num(m["thisNPq"]),
+			Peak: num(m["thisPPq"]), Tip: num(m["thisTPq"]), Source: "api",
+		})
+	}
+	return out
+}
+
+// MonthlyNative: c51/f04 settled monthly bills for one year.
+func (c *Client) MonthlyNative(h Household, year int) ([]Monthly, error) {
+	src := firstNonEmpty(h.ConsNoDst, h.ConsNo)
+	data := map[string]any{
+		"year": year, "consNo": src, "provinceCode": h.ProNo,
+		"startYm": fmt.Sprintf("%d01", year), "endYm": fmt.Sprintf("%d12", year),
+		"funcCode": "ALIPAY_01",
+	}
+	biz, err := c.nativeCall("/emss-bia-bill-front/member/c51/f04",
+		map[string]any{"serviceCode": "BCP_000026", "source": "app", "target": h.ProNo, "data": data})
+	if err != nil {
+		return nil, err
+	}
+	if err := checkRtnCode(biz); err != nil {
+		return nil, err
+	}
+	return parseMonthly(h.ConsNo, biz), nil
+}
+
+func parseMonthly(consNo string, biz map[string]any) []Monthly {
+	list := findList(biz, "list")
+	if list == nil {
+		list = findList(biz, "mothEleList")
+	}
+	var out []Monthly
+	for _, item := range list {
+		m, _ := item.(map[string]any)
+		if m == nil {
+			continue
+		}
+		ym := strings.ReplaceAll(firstNonEmpty(str(m["ym"]), str(m["month"])), "-", "")
+		if len(ym) != 6 {
+			continue
+		}
+		pq := firstNum(m, "monthPq", "monthEleNum", "pq")
+		fee := firstNum(m, "monthAmt", "monthEleCost", "amt")
+		if pq == 0 || fee == 0 {
+			var subPq, subFee float64
+			for _, sub := range findList(m, "eleList") {
+				if sm, ok := sub.(map[string]any); ok {
+					subPq += num(sm["pq"])
+					subFee += num(sm["amt"])
+				}
+			}
+			if pq == 0 {
+				pq = subPq
+			}
+			if fee == 0 {
+				fee = subFee
+			}
+		}
+		if pq == 0 && fee == 0 {
+			continue
+		}
+		out = append(out, Monthly{ConsNo: consNo, YM: ym, Fee: fee, Pq: pq})
+	}
+	return out
 }
 
 // ArrearageNative returns payable amount (totalAmt) if any.

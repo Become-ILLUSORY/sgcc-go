@@ -80,17 +80,34 @@ func (s *Syncer) syncAll(now time.Time) error {
 // presented as official valley/peak data.
 func (s *Syncer) syncHousehold(in HouseholdInfo, now time.Time) error {
 	h := in.Household
-	sumMoney, totalPq, consType := in.SumMoney, in.TotalPq, in.ConsType
+	sumMoney, totalPq := in.SumMoney, in.TotalPq
+	consType := "" // snapshot consType ("1" prepaid / "0" payable) from c16
+	var balErr error
 	if bal, err := s.client.BalanceNative(h); err == nil && bal != nil {
-		if v := num(bal["sumMoney"]); v != 0 {
-			sumMoney = v
-		}
+		sumMoney = num(bal["sumMoney"])
 		if v := num(bal["totalPq"]); v != 0 {
 			totalPq = v
 		}
-		if v := str(bal["consType"]); v != "" {
-			consType = v
+		consType = str(bal["consType"])
+		if consType == "" {
+			consType = "1"
 		}
+	} else {
+		balErr = err
+	}
+	// Official daily usage (valley/flat/peak/tip) + month cumulative.
+	daily, dailyTotal, dailyErr := s.client.DailyNative(h, in.ConsType,
+		now.AddDate(0, 0, -31).Format("2006-01-02"), now.Format("2006-01-02"))
+	if dailyErr == nil {
+		for _, d := range daily {
+			_ = s.store.upsertDaily(d)
+		}
+		if dailyTotal != 0 {
+			totalPq = dailyTotal
+		}
+	}
+	if balErr != nil && dailyErr != nil {
+		return balErr
 	}
 	sn := Snapshot{
 		ConsNo: h.ConsNo, Date: now.Format("2006-01-02"),
@@ -135,14 +152,24 @@ func (s *Syncer) syncHousehold(in HouseholdInfo, now time.Time) error {
 	if totalPq > 0 {
 		_ = s.store.upsertMonthly(Monthly{ConsNo: h.ConsNo, YM: curYM, Fee: fee, Pq: totalPq})
 	}
+	// Official settled monthly bills (this year + last year).
+	for _, y := range []int{now.Year(), now.Year() - 1} {
+		if months, err := s.client.MonthlyNative(h, y); err == nil {
+			for _, m := range months {
+				_ = s.store.upsertMonthly(m)
+			}
+		}
+	}
 	// Daily usage = totalPq diff vs previous day's snapshot (same
 	// month only; month rollover resets cumulative).
-	if prev, _ := s.store.snapshotBefore(h.ConsNo, sn.Date); prev != nil &&
-		strings.HasPrefix(prev.Date, now.Format("2006-01")) && prev.TotalPq > 0 && totalPq >= prev.TotalPq {
-		_ = s.store.upsertDaily(DailyUsage{
-			ConsNo: h.ConsNo, Date: sn.Date, Total: totalPq - prev.TotalPq,
-			Source: "accumulated",
-		})
+	if dailyErr != nil {
+		if prev, _ := s.store.snapshotBefore(h.ConsNo, sn.Date); prev != nil &&
+			strings.HasPrefix(prev.Date, now.Format("2006-01")) && prev.TotalPq > 0 && totalPq >= prev.TotalPq {
+			_ = s.store.upsertDaily(DailyUsage{
+				ConsNo: h.ConsNo, Date: sn.Date, Total: totalPq - prev.TotalPq,
+				Source: "accumulated",
+			})
+		}
 	}
 	// Hourly observation point for hourly diff chart.
 	_ = s.store.upsertHourlyPoint(h.ConsNo, now.Format("2006-01-02 15:00"), totalPq)
@@ -176,20 +203,20 @@ func firstNum(m map[string]any, keys ...string) float64 {
 
 // HouseholdSummary is what UI + mail render.
 type HouseholdSummary struct {
-	Household   Household    `json:"Household"`
-	Snapshot    *Snapshot    `json:"Snapshot"`
-	Monthly     []Monthly    `json:"Monthly"`
-	Daily       []DailyUsage `json:"Daily"`
+	Household   Household     `json:"Household"`
+	Snapshot    *Snapshot     `json:"Snapshot"`
+	Monthly     []Monthly     `json:"Monthly"`
+	Daily       []DailyUsage  `json:"Daily"`
 	Hourly      []HourlyPoint `json:"Hourly"`
-	Yearly      []Monthly    `json:"Yearly"` // YM holds YYYY
-	LatestPay   *Payment     `json:"LatestPay"`
-	YesterdayPq *float64     `json:"YesterdayPq"`
-	MonthPq     float64      `json:"MonthPq"`
-	YearPq      float64      `json:"YearPq"`
-	ValleyPq    float64      `json:"ValleyPq"`
-	PeakPq      float64      `json:"PeakPq"`
-	HasTOU      bool         `json:"HasTOU"`
-	LowBalance  bool         `json:"LowBalance"`
+	Yearly      []Monthly     `json:"Yearly"` // YM holds YYYY
+	LatestPay   *Payment      `json:"LatestPay"`
+	YesterdayPq *float64      `json:"YesterdayPq"`
+	MonthPq     float64       `json:"MonthPq"`
+	YearPq      float64       `json:"YearPq"`
+	ValleyPq    float64       `json:"ValleyPq"`
+	PeakPq      float64       `json:"PeakPq"`
+	HasTOU      bool          `json:"HasTOU"`
+	LowBalance  bool          `json:"LowBalance"`
 }
 
 func (s *Syncer) summaries() ([]HouseholdSummary, error) {

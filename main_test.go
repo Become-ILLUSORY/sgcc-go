@@ -154,15 +154,21 @@ func TestStoreMigrationOldSchema(t *testing.T) {
 }
 
 func TestParsePowerUserList(t *testing.T) {
+	// Real shape: consNo/consName are encrypted tokens, *_dst plain;
+	// sumMoney/totalPq empty in the list (values come from c16).
 	biz := map[string]any{"powerUserList": []any{
-		map[string]any{"consNo": "001", "consNo_dst": "410001", "consName": "张三",
-			"orgNo": "4140100", "proCode": "410000", "elecTypeCode": "01",
-			"sumMoney": "92.93", "totalPq": 41.97, "consType": "1", "isDefault": "1"},
+		map[string]any{"consNo": "99:0123456789abcdef0123456789abcdef:02:osg-uc:xyz:001",
+			"consNo_dst":   "4100000000001",
+			"consName":     "99:0123456789abcdef0123456789abcdef:02:osg-uc:xyz:002",
+			"consName_dst": "张三",
+			"orgNo":        "4140100", "proNo": "410000", "elecTypeCode": "01", "constType": "01",
+			"sumMoney": "", "totalPq": "", "isDefault": "1"},
 		map[string]any{"consNo": ""},
 	}}
 	list := parsePowerUserList(biz)
-	if len(list) != 1 || list[0].ConsNo != "001" || list[0].SumMoney != 92.93 ||
-		list[0].TotalPq != 41.97 || !list[0].IsDefault || list[0].OrgNo != "4140100" {
+	if len(list) != 1 || list[0].ConsNoDst != "4100000000001" || list[0].ConsName != "张三" ||
+		!list[0].IsDefault || list[0].OrgNo != "4140100" || list[0].ProNo != "410000" ||
+		list[0].ElecType != "01" || list[0].ConsType != "01" {
 		t.Fatalf("parse powerUserList: %+v", list)
 	}
 	// Wrapped under userInfo.
@@ -204,5 +210,27 @@ func TestIndexHTMLScriptWellFormed(t *testing.T) {
 	script := indexHTML[start:end]
 	if strings.Count(script, "`")%2 != 0 {
 		t.Fatal("script template literals unbalanced")
+	}
+}
+
+func TestParseDailyMonthlyNative(t *testing.T) {
+	daily := parseDaily("enc", map[string]any{"sevenEleList": []any{
+		map[string]any{"day": "20261214", "dayElePq": "6.75", "thisVPq": 4.84,
+			"thisNPq": "0", "thisPPq": 1.91, "thisTPq": "0"},
+		map[string]any{"day": ""},
+	}})
+	if len(daily) != 1 || daily[0].Date != "2026-12-14" || daily[0].Total != 6.75 ||
+		daily[0].Valley != 4.84 || daily[0].Source != "api" {
+		t.Fatalf("parse daily: %+v", daily)
+	}
+	monthly := parseMonthly("enc", map[string]any{"mothEleList": []any{
+		map[string]any{"ym": "202611", "monthEleNum": "92", "monthEleCost": "51.2"},
+		map[string]any{"month": "2026-10", "eleList": []any{
+			map[string]any{"pq": "10", "amt": "5"}, map[string]any{"pq": 2, "amt": 1}}},
+		map[string]any{"ym": "bad"},
+	}})
+	if len(monthly) != 2 || monthly[0].YM != "202611" || monthly[0].Pq != 92 ||
+		monthly[1].YM != "202610" || monthly[1].Pq != 12 || monthly[1].Fee != 6 {
+		t.Fatalf("parse monthly: %+v", monthly)
 	}
 }

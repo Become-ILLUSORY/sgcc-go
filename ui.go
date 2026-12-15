@@ -161,14 +161,13 @@ function renderMonitor(){const s=cur();if(!s){$('#view').innerHTML='<div class="
  ${stat('峰电量（本月）',s.HasTOU?fmt(s.PeakPq):'--','度')}
  ${stat('应交金额',payable?'¥'+fmt(sn.payable):'已交清','',payable?'red':'teal')}
  </div>
- ${s.HasTOU?'':'<p class="note">谷/峰分时电量国网原生接口不提供，暂时显示不了，不影响余额和用电量。</p>'}
+ ${s.HasTOU?'':'<p class="note">谷/峰分时电量同步后显示。</p>'}
  </div>
  <div class="card"><h3>用电量</h3>
  <div class="seg">${['hour:小时','day:日','month:月','year:年'].map(x=>{const [k,t]=x.split(':');
   return ` + "`" + `<button class="${gran===k?'on':''}" onclick="gran='${k}';render()">${t}</button>` + "`" + `}).join('')}</div>
  <div class="chartwrap">${granChart(s)}</div>
- <p class="note">国网原生接口只提供本月累计电量，小时/日用电量由累计值差分积累（每次同步记一个点），
- 谷/峰分时暂时拿不到；月/年为积累汇总。同步越勤，粒度越细。</p></div>
+ <p class="note">日用电量含谷/平/峰/尖分时，月/年为官方账单汇总；小时用电量由每次同步的累计值差分积累，同步越勤越细。</p></div>
  <div class="card"><h3>日报收件人</h3>
  <p class="note">每天早上 6:25 的电费日报发到这些邮箱，可填多个，逗号分开；留空就发给设置里的 QQ 邮箱。</p>
  <div class="row"><input id="mailTo" style="flex:1" placeholder="a@qq.com, b@163.com" value="${esc(state.mailTo||'')}">
@@ -219,7 +218,7 @@ function dailyChart(list){if(!list.length)return '<p class="note">暂无日用�
   out+=tou>0?seg(d.valley,'#38bdf8')+seg(d.flat,'#a7f3d0')+seg(d.peak,'#fb923c')+seg(d.tip,'#f43f5e'):seg(d.total,'#14b8a6');
   if(i%5===0)out+=` + "`" + `<text x="${x+w/2}" y="${H-18}" font-size="11" fill="#6b7280" text-anchor="middle">${d.date.slice(5)}</text>` + "`" + `});
  return ` + "`" + `<svg viewBox="0 0 ${W} ${H}" style="width:100%">${out}</svg>
- <p class="note">近30天日用电量（累计差分积累）</p>` + "`" + `}
+ <p class="note">近30天日用电量（谷/平/峰/尖）</p>` + "`" + `}
 async function renderPayments(){const s=cur();
  $('#view').innerHTML=` + "`" + `<div class="card"><div class="row" style="justify-content:space-between">
  <h3 style="margin:0">交费记录</h3>${householdSelect()}</div><div id="payList">加载中…</div>
