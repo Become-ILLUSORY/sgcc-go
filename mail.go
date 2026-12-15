@@ -77,23 +77,31 @@ func smtpHumanError(stage string, err error) error {
 		code = te.Code
 	}
 	log.Printf("mail send failed stage=%s smtp_code=%d", stage, code)
+	stageName := map[string]string{
+		"auth": "登录邮箱", "mail": "确认发件人", "rcpt": "确认收件人",
+		"data": "投递邮件内容", "write": "投递邮件内容", "close": "投递邮件内容",
+	}[stage]
+	if stageName == "" {
+		stageName = stage
+	}
+	suffix := "（失败阶段：" + stageName + "）"
 	switch {
 	case code == 535 || code == 534:
-		return fmt.Errorf("QQ 邮箱登录失败，请检查邮箱和授权码是否正确")
+		return fmt.Errorf("QQ 邮箱登录失败，请检查邮箱和授权码是否正确"+"%s", suffix)
 	case code == 421 || code == 450 || code == 451 || code == 452 || code == 454:
-		return fmt.Errorf("QQ 邮箱暂时限制发送（可能发得太频繁），稍等几分钟再试")
+		return fmt.Errorf("QQ 邮箱暂时限制发送（可能发得太频繁），稍等几分钟再试"+"%s", suffix)
 	case code == 550 || code == 551 || code == 553:
-		return fmt.Errorf("收件邮箱被拒，请检查收件地址是否正确")
+		return fmt.Errorf("收件邮箱被拒，请检查收件地址是否正确"+"%s", suffix)
 	case code == 554:
-		return fmt.Errorf("邮件被 QQ 邮箱拦截（内容或频率触发限制），稍等几分钟再试；日报不受影响")
+		return fmt.Errorf("邮件被 QQ 邮箱拦截（内容或频率触发限制），稍等几分钟再试；日报不受影响"+"%s", suffix)
 	case code >= 400 && code < 500:
-		return fmt.Errorf("QQ 邮箱暂时无法发送（错误码 %d），稍等几分钟再试", code)
+		return fmt.Errorf("QQ 邮箱暂时无法发送（错误码 %d），稍等几分钟再试"+"%s", code, suffix)
 	case code >= 500:
-		return fmt.Errorf("QQ 邮箱拒绝发送（错误码 %d），请检查邮箱设置和收件地址", code)
+		return fmt.Errorf("QQ 邮箱拒绝发送（错误码 %d），请检查邮箱设置和收件地址"+"%s", code, suffix)
 	case stage == "auth":
-		return fmt.Errorf("QQ 邮箱登录失败，请检查邮箱和授权码是否正确")
+		return fmt.Errorf("QQ 邮箱登录失败，请检查邮箱和授权码是否正确"+"%s", suffix)
 	default:
-		return fmt.Errorf("邮件发送中断，请检查网络后重试")
+		return fmt.Errorf("邮件发送中断，请检查网络后重试"+"%s", suffix)
 	}
 }
 
@@ -134,8 +142,13 @@ func buildMail(from, to, subject, htmlBody string) string {
 	fmt.Fprintf(&b, "Subject: %s\r\n", encodeWord(subject))
 	fmt.Fprintf(&b, "Date: %s\r\n", time.Now().In(shanghai).Format(time.RFC1123Z))
 	fmt.Fprintf(&b, "Message-ID: <%s@%s>\r\n", hex.EncodeToString(idb[:]), domain)
-	b.WriteString("MIME-Version: 1.0\r\nContent-Type: text/html; charset=UTF-8\r\n\r\n")
-	b.WriteString(htmlBody)
+	b.WriteString("MIME-Version: 1.0\r\nContent-Type: text/html; charset=UTF-8\r\nContent-Transfer-Encoding: base64\r\n\r\n")
+	enc := base64.StdEncoding.EncodeToString([]byte(htmlBody))
+	for len(enc) > 76 {
+		b.WriteString(enc[:76] + "\r\n")
+		enc = enc[76:]
+	}
+	b.WriteString(enc + "\r\n")
 	return b.String()
 }
 
